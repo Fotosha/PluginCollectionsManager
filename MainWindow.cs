@@ -55,6 +55,8 @@ internal sealed class MainWindow : Window, IDisposable
         SizeConstraints = new WindowSizeConstraints { MinimumSize = new Vector2(1020, 650), MaximumSize = new Vector2(float.MaxValue, float.MaxValue) };
         Size = new Vector2(1180, 780);
         SizeCondition = ImGuiCond.FirstUseEver;
+        AllowPinning = false;
+        AllowClickthrough = false;
         // The manager itself must load with Dalamud, but its window should never open by itself.
         IsOpen = false;
     }
@@ -148,6 +150,7 @@ internal sealed class MainWindow : Window, IDisposable
         if (ImGui.SmallButton($"{(fullyEnabled ? "● Выключить" : "● Включить")}###collection-toggle-{collectionIndex}"))
             plugin.Queue.StartCollection(c, !fullyEnabled, ImGui.GetIO().KeyCtrl);
         ImGui.EndDisabled();
+        ImGui.SameLine(); DrawCollectionChatCommands(c, collectionIndex);
         ImGui.SameLine(ImGui.GetWindowWidth() - 82);
         ImGui.BeginDisabled(collectionIndex == 0);
         if (ImGui.ArrowButton($"collection-up-{collectionIndex}", ImGuiDir.Up))
@@ -214,7 +217,7 @@ internal sealed class MainWindow : Window, IDisposable
             if (ImGui.Checkbox($"Выкл. с коллекцией###disable-{c.Name}-{member.InternalName}", ref disableWithCollection))
             { member.DisableWithCollection = disableWithCollection; Plugin.Save(); }
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Галочка: выключать вместе с коллекцией. Без галочки: включать с коллекцией, но оставлять включённым при её выключении.");
-            ImGui.SameLine(); if (ImGui.SmallButton($"Убрать###remove-{c.Name}-{member.InternalName}")) { c.Members.RemoveAt(pluginIndex); Plugin.Save(); ImGui.EndChild(); ImGui.PopStyleColor(); break; }
+            ImGui.SameLine(); if (DrawProtectedRemoveButton($"Убрать###remove-{c.Name}-{member.InternalName}")) { c.Members.RemoveAt(pluginIndex); Plugin.Save(); ImGui.EndChild(); ImGui.PopStyleColor(); break; }
             ImGui.SameLine(ImGui.GetWindowWidth() - 82);
             ImGui.BeginDisabled(pluginIndex == 0);
             if (ImGui.ArrowButton($"member-up-{collectionIndex}-{pluginIndex}", ImGuiDir.Up))
@@ -248,6 +251,35 @@ internal sealed class MainWindow : Window, IDisposable
     {
         var rule = collection.MirrorRules.FirstOrDefault(x => x.TriggerPlugin.Equals(member.InternalName, StringComparison.OrdinalIgnoreCase));
         return rule is null ? 68 : Math.Clamp(90 + (rule.EnableWhenEnabled.Count + rule.DisableWhenEnabled.Count) * 24, 125, 230);
+    }
+
+    private static void DrawCollectionChatCommands(PluginCollection collection, int index)
+    {
+        var popupId = $"collection-chat-{index}";
+        if (ImGui.SmallButton($"Чат###chat-{index}")) ImGui.OpenPopup(popupId);
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Команды этой коллекции для чата и макросов");
+        if (!ImGui.BeginPopup(popupId)) return;
+        ImGui.TextColored(new Vector4(.93f, .66f, .70f, 1), $"Команды: {collection.Name}");
+        foreach (var (action, label) in new[] { ("toggle", "Переключить"), ("on", "Включить"), ("off", "Выключить") })
+        {
+            var command = $"/plugincollections {action} \"{collection.Name}\"";
+            ImGui.Text($"{label}: {command}");
+            ImGui.SameLine();
+            if (ImGui.SmallButton($"Копировать###copy-command-{index}-{action}")) ImGui.SetClipboardText(command);
+        }
+        ImGui.TextDisabled("После переименования коллекции скопируй команду заново.");
+        ImGui.EndPopup();
+    }
+
+    private static bool DrawProtectedRemoveButton(string label)
+    {
+        var controlHeld = ImGui.GetIO().KeyCtrl;
+        ImGui.BeginDisabled(!controlHeld);
+        var clicked = ImGui.SmallButton(label);
+        ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip("Для удаления удерживай Ctrl. Ctrl + Shift тоже подходит.");
+        return clicked && controlHeld;
     }
 
     private void DrawCollectionMembersDialog()
@@ -330,7 +362,7 @@ internal sealed class MainWindow : Window, IDisposable
         if (selected is null || selected.Count == 0) ImGui.TextDisabled("Пока ничего не добавлено.");
         else foreach (var id in selected.ToList())
         {
-            if (ImGui.SmallButton($"{PluginLabel(id)} ×###collection-condition-remove-{id}"))
+            if (DrawProtectedRemoveButton($"{PluginLabel(id)} ×###collection-condition-remove-{id}"))
             {
                 selected.Remove(id);
                 if (rule is not null && rule.EnableWhenEnabled.Count + rule.DisableWhenEnabled.Count == 0) collection.MirrorRules.Remove(rule);
@@ -403,7 +435,7 @@ internal sealed class MainWindow : Window, IDisposable
             ImGui.SameLine(); if (ImGui.SmallButton($"Имя###favorite-rename-{index}"))
             { renamingFavorite = link; renameFavoriteName = link.Name; renameFavoritePopupPending = true; }
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Переименовать избранную связь");
-            ImGui.SameLine(); if (ImGui.SmallButton($"Удалить###favorite-delete-{index}"))
+            ImGui.SameLine(); if (DrawProtectedRemoveButton($"Удалить###favorite-delete-{index}"))
             {
                 if (ReferenceEquals(editingFavorite, link)) editingFavorite = null;
                 if (ReferenceEquals(renamingFavorite, link)) renamingFavorite = null;
@@ -583,7 +615,7 @@ internal sealed class MainWindow : Window, IDisposable
         if (selected is null || selected.Count == 0) ImGui.TextDisabled("Пока ничего не добавлено.");
         else foreach (var id in selected.ToList())
         {
-            if (ImGui.SmallButton($"{PluginLabel(id)}  ×###favorite-condition-remove-{id}"))
+            if (DrawProtectedRemoveButton($"{PluginLabel(id)}  ×###favorite-condition-remove-{id}"))
             {
                 selected.Remove(id);
                 if (rule is not null && rule.EnableWhenEnabled.Count + rule.DisableWhenEnabled.Count == 0) link.Rules.Remove(rule);
@@ -760,7 +792,7 @@ internal sealed class MainWindow : Window, IDisposable
         ImGui.Text(title);
         foreach (var id in ids.ToList())
         {
-            ImGui.SameLine(); if (ImGui.SmallButton($"{PluginLabel(id)}  ×###link-remove-{scope}-{selected}-{id}"))
+            ImGui.SameLine(); if (DrawProtectedRemoveButton($"{PluginLabel(id)}  ×###link-remove-{scope}-{selected}-{id}"))
             { ids.Remove(id); if (rule.DisableWhenEnabled.Count + rule.EnableWhenEnabled.Count == 0) rules.Remove(rule); Plugin.Save(); }
         }
     }
@@ -814,7 +846,7 @@ internal sealed class MainWindow : Window, IDisposable
         {
             var rule = rules[i];
             ImGui.TextWrapped($"{PluginLabel(rule.TriggerPlugin)} → выключить: {string.Join(", ", rule.DisableWhenEnabled.Select(PluginLabel))}; включить: {string.Join(", ", rule.EnableWhenEnabled.Select(PluginLabel))}");
-            ImGui.SameLine(); if (ImGui.SmallButton($"Удалить###mirror-{id}-{i}")) { rules.RemoveAt(i); Plugin.Save(); break; }
+            ImGui.SameLine(); if (DrawProtectedRemoveButton($"Удалить###mirror-{id}-{i}")) { rules.RemoveAt(i); Plugin.Save(); break; }
         }
         DrawPluginPicker($"A##mirror-{id}", ref draft.Trigger);
         DrawPluginPicker($"Выключить при включении A##mirror-{id}", ref draft.TargetOff);

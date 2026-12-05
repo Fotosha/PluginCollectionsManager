@@ -1,4 +1,5 @@
 using Dalamud.Game.Command;
+using Dalamud.Game.Gui.Dtr;
 using Dalamud.Interface.Windowing;
 using Dalamud.IoC;
 using Dalamud.Plugin;
@@ -16,12 +17,14 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] internal static IPluginLog Log { get; private set; } = null!;
     [PluginService] internal static IChatGui Chat { get; private set; } = null!;
     [PluginService] internal static ITextureProvider Textures { get; private set; } = null!;
+    [PluginService] internal static IDtrBar DtrBar { get; private set; } = null!;
 
     internal static Configuration Config { get; private set; } = null!;
     internal readonly WindowSystem Windows = new("PluginCollectionsManager");
     internal readonly SwitchQueue Queue;
     internal readonly PluginIconCache Icons = new();
     private readonly MainWindow window;
+    private readonly IDtrBarEntry serverBarEntry;
 
     public Plugin()
     {
@@ -30,6 +33,11 @@ public sealed class Plugin : IDalamudPlugin
         Queue = new SwitchQueue();
         window = new MainWindow(this);
         Windows.AddWindow(window);
+        serverBarEntry = DtrBar.Get("Plugin Collections Manager");
+        serverBarEntry.Text = "Коллекции";
+        serverBarEntry.Tooltip = "Открыть менеджер коллекций плагинов";
+        serverBarEntry.OnClick = _ => Open();
+        serverBarEntry.Shown = true;
         Commands.AddHandler("/plugincollections", new CommandInfo(OnCommand)
         {
             HelpMessage = "Открыть менеджер или: run|on|off|toggle <коллекция>."
@@ -85,6 +93,7 @@ public sealed class Plugin : IDalamudPlugin
         Interface.UiBuilder.OpenConfigUi -= Open;
         Interface.UiBuilder.OpenMainUi -= Open;
         Commands.RemoveHandler("/plugincollections");
+        serverBarEntry.Remove();
         Save();
         Windows.RemoveAllWindows();
         window.Dispose();

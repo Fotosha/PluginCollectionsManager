@@ -3,7 +3,8 @@
     "Author": "Fotoshka",
     "Name": "Plugin Collections Manager",
     "InternalName": "PluginCollectionsManager",
-    "AssemblyVersion": "0.1.3.0",
+    "AssemblyVersion": "0.1.4.0",
+    "IconUrl": "https://raw.githubusercontent.com/Fotosha/PluginCollectionsManager/main/images/icon.png",
     "Description": "Ручное управление установленными плагинами, коллекции с правилами и ожиданием фактического статуса после каждой команды.",
     "ApplicableVersion": "any",
     "Tags": [
@@ -14,9 +15,9 @@
     "DalamudApiLevel": 15,
     "Punchline": "Коллекции и безопасное последовательное переключение плагинов.",
     "RepoUrl": "https://github.com/Fotosha/PluginCollectionsManager",
-    "DownloadLinkInstall": "https://github.com/Fotosha/PluginCollectionsManager/releases/download/v0.1.3/latest.zip",
-    "DownloadLinkTesting": "https://github.com/Fotosha/PluginCollectionsManager/releases/download/v0.1.3/latest.zip",
-    "DownloadLinkUpdate": "https://github.com/Fotosha/PluginCollectionsManager/releases/download/v0.1.3/latest.zip",
+    "DownloadLinkInstall": "https://github.com/Fotosha/PluginCollectionsManager/releases/download/v0.1.4/latest.zip",
+    "DownloadLinkTesting": "https://github.com/Fotosha/PluginCollectionsManager/releases/download/v0.1.4/latest.zip",
+    "DownloadLinkUpdate": "https://github.com/Fotosha/PluginCollectionsManager/releases/download/v0.1.4/latest.zip",
     "IsHide": false,
     "IsTestingExclusive": false
   }

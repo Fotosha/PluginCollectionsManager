@@ -763,7 +763,6 @@ internal sealed class MainWindow : Window, IDisposable
         }
         ImGui.Separator();
         var timeout = Plugin.Config.PerPluginTimeoutSeconds; if (ImGui.SliderInt("Таймаут подтверждения, сек.", ref timeout, 3, 60)) { Plugin.Config.PerPluginTimeoutSeconds = timeout; Plugin.Save(); }
-        var retries = Plugin.Config.RetryCount; if (ImGui.SliderInt("Повторных попыток", ref retries, 0, 5)) { Plugin.Config.RetryCount = retries; Plugin.Save(); }
         var settle = Plugin.Config.SettleDelayMilliseconds; if (ImGui.SliderInt("Пауза после подтверждения, мс", ref settle, 0, 2000)) { Plugin.Config.SettleDelayMilliseconds = settle; Plugin.Save(); }
         ImGui.Separator(); ImGui.TextWrapped("Менеджер ждёт фактический статус после каждой команды. При таймауте очередь останавливается: последующие плагины не переключаются.");
         if (!string.IsNullOrEmpty(plugin.Queue.LastError)) ImGui.TextColored(new Vector4(1, .4f, .35f, 1), plugin.Queue.LastError);

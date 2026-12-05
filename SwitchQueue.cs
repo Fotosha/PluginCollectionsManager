@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System;
 using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.Linq;
 using Dalamud.Plugin.Services;
 using Dalamud.Plugin;
@@ -15,7 +16,9 @@ internal sealed unsafe class SwitchQueue
     private readonly Queue<SwitchOperation> operations = new();
     private SwitchOperation? current;
     private readonly Stopwatch clock = new();
-    private int attempts;
+    private readonly Stopwatch completedClock = new();
+    private readonly ConcurrentQueue<(string Name, PluginListInvalidationKind Kind)> lifecycleEvents = new();
+    private bool lifecycleConfirmed;
     public string Status { get; private set; } = "Готов.";
     public string? LastError { get; private set; }
     public bool IsBusy => current is not null || operations.Count > 0;
@@ -26,6 +29,7 @@ internal sealed unsafe class SwitchQueue
 
     public void StartCollection(PluginCollection collection, bool enable, bool bypassRules = false)
     {
+        if (RejectWhileBusy()) return;
         Cancel(false);
         var desired = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         var conflicts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -58,6 +62,7 @@ internal sealed unsafe class SwitchQueue
 
     public void StartFavorite(FavoriteLink link, string selected)
     {
+        if (RejectWhileBusy()) return;
         Cancel(false);
         EnqueueGlobalConflicts(selected, link.PluginIds);
         foreach (var id in link.PluginIds.Where(x => !NamesEqual(x, selected)))
@@ -75,6 +80,7 @@ internal sealed unsafe class SwitchQueue
 
     public void StopFavorite(FavoriteLink link)
     {
+        if (RejectWhileBusy()) return;
         Cancel(false);
         foreach (var id in link.PluginIds)
         {
@@ -86,6 +92,7 @@ internal sealed unsafe class SwitchQueue
 
     public void StartManual(string pluginName, bool enable, bool bypassRules = false)
     {
+        if (RejectWhileBusy()) return;
         Cancel(false);
         if (enable && !bypassRules) EnqueueGlobalConflicts(pluginName);
         Enqueue(pluginName, enable, "вручную");
@@ -95,6 +102,7 @@ internal sealed unsafe class SwitchQueue
     /// <summary>One plugin clicked inside a collection: apply only that collection's rules.</summary>
     public void StartFromCollection(PluginCollection collection, string pluginName, bool enable)
     {
+        if (RejectWhileBusy()) return;
         Cancel(false);
         if (enable) EnqueueGlobalConflicts(pluginName, collection.Members.Select(x => x.InternalName));
         EnqueueMirrorEffects(collection.MirrorRules, pluginName, enable, $"правило «{collection.Name}»");
@@ -104,8 +112,29 @@ internal sealed unsafe class SwitchQueue
 
     public void Cancel(bool report = true)
     {
-        operations.Clear(); current = null; clock.Reset(); attempts = 0;
+        operations.Clear();
+        if (current is not null)
+        {
+            if (report) Status = $"Следующие действия отменены. Жду завершения операции с {current.Name}.";
+            return;
+        }
+        clock.Reset();
+        completedClock.Reset(); lifecycleConfirmed = false;
+        while (lifecycleEvents.TryDequeue(out _)) { }
         if (report) Status = "Операция отменена.";
+    }
+
+    private bool RejectWhileBusy()
+    {
+        if (!IsBusy) return false;
+        Status = "Дождись завершения текущего переключения или отмени оставшиеся действия.";
+        return true;
+    }
+
+    public void OnActivePluginsChanged(IActivePluginsChangedEventArgs args)
+    {
+        if (args.Kind is not (PluginListInvalidationKind.Loaded or PluginListInvalidationKind.Unloaded)) return;
+        foreach (var name in args.AffectedInternalNames) lifecycleEvents.Enqueue((name, args.Kind));
     }
 
     private void Enqueue(string name, bool enabled, string source)
@@ -144,10 +173,19 @@ internal sealed unsafe class SwitchQueue
 
     public void Update(IFramework _)
     {
+        while (lifecycleEvents.TryDequeue(out var change))
+        {
+            if (current is null || !NamesEqual(current.Name, change.Name)) continue;
+            var completed = current.Enabled ? change.Kind == PluginListInvalidationKind.Loaded
+                                            : change.Kind == PluginListInvalidationKind.Unloaded;
+            if (!completed) continue;
+            lifecycleConfirmed = true;
+            completedClock.Restart();
+        }
         if (current is null)
         {
             if (!operations.TryDequeue(out var next)) return;
-            current = next; attempts = 0;
+            current = next;
             if (FindPlugin(current.Name) is { } installed && installed.IsLoaded == current.Enabled)
             {
                 Status = $"Пропущено: {current.Name} уже {(current.Enabled ? "включён" : "выключен")}.";
@@ -158,17 +196,18 @@ internal sealed unsafe class SwitchQueue
             return;
         }
 
-        if (IsEnabled(current.Name) == current.Enabled)
+        if (lifecycleConfirmed && IsEnabled(current.Name) == current.Enabled)
         {
-            if (clock.ElapsedMilliseconds < Plugin.Config.SettleDelayMilliseconds) return;
+            if (completedClock.ElapsedMilliseconds < Plugin.Config.SettleDelayMilliseconds) return;
             Status = $"✓ {current.Name}: {(current.Enabled ? "включён" : "выключен")}.";
             current = null;
             return;
         }
 
         if (clock.Elapsed.TotalSeconds < Plugin.Config.PerPluginTimeoutSeconds) return;
-        if (attempts < Plugin.Config.RetryCount) { BeginCurrent(); return; }
-        LastError = $"Не удалось {(current.Enabled ? "включить" : "выключить")} «{current.Name}» за {Plugin.Config.PerPluginTimeoutSeconds} с.";
+        // A missing completion event may mean Dalamud is still loading/unloading.
+        // Retrying now would overlap lifecycle operations and can crash the game.
+        LastError = $"Не подтверждено завершение {(current.Enabled ? "загрузки" : "выгрузки")} «{current.Name}» за {Plugin.Config.PerPluginTimeoutSeconds} с. Очередь остановлена без повторной команды.";
         Status = "Остановка: " + LastError;
         Plugin.Chat.PrintError("[Коллекции] " + LastError);
         operations.Clear(); current = null;
@@ -182,8 +221,10 @@ internal sealed unsafe class SwitchQueue
             LastError = $"Плагин «{current.Name}» не найден среди установленных.";
             Status = "Остановка: " + LastError; operations.Clear(); current = null; return;
         }
-        attempts++;
-        Status = $"{(current.Enabled ? "Включаю" : "Выключаю")} {current.Name}… ожидание подтверждения ({attempts}/{Plugin.Config.RetryCount + 1}).";
+        lifecycleConfirmed = false;
+        completedClock.Reset();
+        while (lifecycleEvents.TryDequeue(out _)) { }
+        Status = $"{(current.Enabled ? "Включаю" : "Выключаю")} {current.Name}… ожидание завершения Dalamud.";
         // These are the dedicated Dalamud commands. /xlplugin is not their command prefix.
         SendGameCommand($"/{(current.Enabled ? "xlenableplugin" : "xldisableplugin")} \"{current.Name.Replace("\"", "")}\"");
         clock.Restart();

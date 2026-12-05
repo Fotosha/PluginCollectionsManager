@@ -42,6 +42,7 @@ public sealed class Plugin : IDalamudPlugin
         Interface.UiBuilder.Draw += Draw;
         Interface.UiBuilder.OpenConfigUi += Open;
         Interface.UiBuilder.OpenMainUi += Open;
+        Interface.ActivePluginsChanged += Queue.OnActivePluginsChanged;
         Framework.Update += Queue.Update;
     }
 
@@ -124,6 +125,7 @@ public sealed class Plugin : IDalamudPlugin
     public void Dispose()
     {
         Framework.Update -= Queue.Update;
+        Interface.ActivePluginsChanged -= Queue.OnActivePluginsChanged;
         Interface.UiBuilder.Draw -= Draw;
         Interface.UiBuilder.OpenConfigUi -= Open;
         Interface.UiBuilder.OpenMainUi -= Open;

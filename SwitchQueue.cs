@@ -34,6 +34,7 @@ internal sealed unsafe class SwitchQueue
         foreach (var member in collection.Members.Where(x => enable || x.DisableWithCollection))
         {
             var name = member.InternalName;
+            if (enable && !bypassRules) EnqueueGlobalConflicts(name, collection.Members.Select(x => x.InternalName));
             if (!bypassRules)
             {
                 EnqueueMirrorEffects(collection.MirrorRules, name, enable, $"правило «{collection.Name}»");
@@ -58,6 +59,7 @@ internal sealed unsafe class SwitchQueue
     public void StartFavorite(FavoriteLink link, string selected)
     {
         Cancel(false);
+        EnqueueGlobalConflicts(selected, link.PluginIds);
         foreach (var id in link.PluginIds.Where(x => !NamesEqual(x, selected)))
         {
             if (IsEnabled(id)) EnqueueMirrorEffects(link.Rules, id, false, $"условие связи «{link.Name}»");
@@ -85,6 +87,7 @@ internal sealed unsafe class SwitchQueue
     public void StartManual(string pluginName, bool enable, bool bypassRules = false)
     {
         Cancel(false);
+        if (enable && !bypassRules) EnqueueGlobalConflicts(pluginName);
         Enqueue(pluginName, enable, "вручную");
         Status = $"Ручное переключение: {pluginName}.";
     }
@@ -93,6 +96,7 @@ internal sealed unsafe class SwitchQueue
     public void StartFromCollection(PluginCollection collection, string pluginName, bool enable)
     {
         Cancel(false);
+        if (enable) EnqueueGlobalConflicts(pluginName, collection.Members.Select(x => x.InternalName));
         EnqueueMirrorEffects(collection.MirrorRules, pluginName, enable, $"правило «{collection.Name}»");
         Enqueue(pluginName, enable, $"коллекция «{collection.Name}»");
         Status = $"Переключение {pluginName} по правилам «{collection.Name}».";
@@ -124,6 +128,17 @@ internal sealed unsafe class SwitchQueue
         {
             foreach (var target in rule.DisableWhenEnabled) Enqueue(target, !enable, source);
             foreach (var target in rule.EnableWhenEnabled) Enqueue(target, enable, source);
+        }
+    }
+
+    private void EnqueueGlobalConflicts(string trigger, IEnumerable<string>? explicitMembers = null)
+    {
+        foreach (var pair in Plugin.Config.GlobalPairs)
+        {
+            var other = NamesEqual(pair.PluginA, trigger) ? pair.PluginB
+                : NamesEqual(pair.PluginB, trigger) ? pair.PluginA : null;
+            if (other is null || explicitMembers?.Any(id => NamesEqual(id, other)) == true) continue;
+            Enqueue(other, false, "глобальная связь");
         }
     }
 

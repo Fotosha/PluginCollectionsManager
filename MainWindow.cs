@@ -194,6 +194,7 @@ internal sealed class MainWindow : Window, IDisposable
             var pluginInfo = SwitchQueue.FindPlugin(member.InternalName);
             var name = pluginInfo?.Name ?? "Не найден";
             var on = SwitchQueue.IsEnabled(member.InternalName);
+            var globalPartners = GlobalCounterparts(member.InternalName).ToList();
             var background = on ? new Vector4(.15f, .27f, .25f, 1) : new Vector4(.28f, .20f, .25f, 1);
             ImGui.PushStyleColor(ImGuiCol.ChildBg, background);
             var mirror = c.MirrorRules.FirstOrDefault(x => x.TriggerPlugin.Equals(member.InternalName, StringComparison.OrdinalIgnoreCase));
@@ -228,6 +229,13 @@ internal sealed class MainWindow : Window, IDisposable
             if (ImGui.ArrowButton($"member-down-{collectionIndex}-{pluginIndex}", ImGuiDir.Down))
             { (c.Members[pluginIndex + 1], c.Members[pluginIndex]) = (member, c.Members[pluginIndex + 1]); Plugin.Save(); reordered = true; }
             ImGui.EndDisabled();
+            foreach (var globalPartner in globalPartners)
+            {
+                var partnerInCollection = c.Members.Any(x => x.InternalName.Equals(globalPartner, StringComparison.OrdinalIgnoreCase));
+                ImGui.TextColored(partnerInCollection ? new Vector4(.75f, .78f, .84f, 1) : new Vector4(.93f, .66f, .70f, 1),
+                    partnerInCollection ? $"Оба в коллекции — глобальная связь с {PluginLabel(globalPartner)} здесь не применяется"
+                                        : $"Глобальная связь: при включении выключить {PluginLabel(globalPartner)}");
+            }
             if (mirror is not null)
             {
                 if (ImGui.BeginTable($"member-effects-{collectionIndex}-{pluginIndex}", 2, ImGuiTableFlags.SizingStretchSame | ImGuiTableFlags.BordersInnerV))
@@ -251,7 +259,8 @@ internal sealed class MainWindow : Window, IDisposable
     private static int CollectionMemberHeight(PluginCollection collection, CollectionPlugin member)
     {
         var rule = collection.MirrorRules.FirstOrDefault(x => x.TriggerPlugin.Equals(member.InternalName, StringComparison.OrdinalIgnoreCase));
-        return rule is null ? 68 : Math.Clamp(90 + (rule.EnableWhenEnabled.Count + rule.DisableWhenEnabled.Count) * 24, 125, 230);
+        var baseHeight = rule is null ? 68 : Math.Clamp(90 + (rule.EnableWhenEnabled.Count + rule.DisableWhenEnabled.Count) * 24, 125, 230);
+        return baseHeight + GlobalCounterparts(member.InternalName).Count() * 28;
     }
 
     private static void DrawCollectionChatCommands(PluginCollection collection, int index)
@@ -326,7 +335,13 @@ internal sealed class MainWindow : Window, IDisposable
             ImGui.EndChild();
             ImGui.EndTable();
         }
-        ImGui.BeginDisabled(collectionPickerSelected.Count == 0);
+        var conflictingPairs = Plugin.Config.GlobalPairs.Where(pair =>
+            collectionPickerSelected.Contains(pair.PluginA) || collectionPickerSelected.Contains(pair.PluginB))
+            .Where(pair => collectionPickerSelected.Contains(pair.PluginA) || collection.Members.Any(x => x.InternalName.Equals(pair.PluginA, StringComparison.OrdinalIgnoreCase)))
+            .Where(pair => collectionPickerSelected.Contains(pair.PluginB) || collection.Members.Any(x => x.InternalName.Equals(pair.PluginB, StringComparison.OrdinalIgnoreCase))).ToList();
+        if (conflictingPairs.Count > 0)
+            ImGui.TextWrapped($"Глобальная связь: {string.Join("; ", conflictingPairs.Select(pair => $"{PluginLabel(pair.PluginA)} ⇄ {PluginLabel(pair.PluginB)}"))}. Добавить обоих для совместного включения? Удерживай Ctrl и нажми «Сохранить».");
+        ImGui.BeginDisabled(collectionPickerSelected.Count == 0 || (conflictingPairs.Count > 0 && !ImGui.GetIO().KeyCtrl));
         if (ImGui.Button($"Сохранить ({collectionPickerSelected.Count})"))
         {
             foreach (var id in collectionPickerSelected)
@@ -696,12 +711,15 @@ internal sealed class MainWindow : Window, IDisposable
                     foreach (var collection in Plugin.Config.Collections)
                     {
                         var added = collection.Members.Any(x => x.InternalName.Equals(p.InternalName, StringComparison.OrdinalIgnoreCase));
-                        if (ImGui.MenuItem(collection.Name, "", added, !added))
+                        var partners = GlobalCounterparts(p.InternalName).Where(id => collection.Members.Any(x => x.InternalName.Equals(id, StringComparison.OrdinalIgnoreCase))).ToList();
+                        if (ImGui.MenuItem(collection.Name, "", added, !added && (partners.Count == 0 || ImGui.GetIO().KeyCtrl)))
                         {
                             collection.Members.Add(new CollectionPlugin { InternalName = p.InternalName });
                             Plugin.Save();
                             ImGui.CloseCurrentPopup();
                         }
+                        if (!added && partners.Count > 0)
+                            ImGui.TextDisabled($"Связь с {string.Join(", ", partners.Select(PluginLabel))}. Ctrl+клик: добавить обоих.");
                     }
                     ImGui.EndPopup();
                 }
@@ -722,6 +740,8 @@ internal sealed class MainWindow : Window, IDisposable
 
     private void DrawSettings()
     {
+        DrawGlobalPairsSettings();
+        ImGui.Separator();
         ImGui.Text("Server Bar");
         var showServerBar = Plugin.Config.ShowServerBar;
         if (ImGui.Checkbox("Показывать кнопку в Server Bar", ref showServerBar))
@@ -747,6 +767,66 @@ internal sealed class MainWindow : Window, IDisposable
         var settle = Plugin.Config.SettleDelayMilliseconds; if (ImGui.SliderInt("Пауза после подтверждения, мс", ref settle, 0, 2000)) { Plugin.Config.SettleDelayMilliseconds = settle; Plugin.Save(); }
         ImGui.Separator(); ImGui.TextWrapped("Менеджер ждёт фактический статус после каждой команды. При таймауте очередь останавливается: последующие плагины не переключаются.");
         if (!string.IsNullOrEmpty(plugin.Queue.LastError)) ImGui.TextColored(new Vector4(1, .4f, .35f, 1), plugin.Queue.LastError);
+    }
+
+    private static IEnumerable<string> GlobalCounterparts(string id)
+    {
+        foreach (var pair in Plugin.Config.GlobalPairs)
+        {
+            if (pair.PluginA.Equals(id, StringComparison.OrdinalIgnoreCase)) yield return pair.PluginB;
+            else if (pair.PluginB.Equals(id, StringComparison.OrdinalIgnoreCase)) yield return pair.PluginA;
+        }
+    }
+
+    private void DrawGlobalPairsSettings()
+    {
+        ImGui.TextColored(new Vector4(.93f, .66f, .70f, 1), "Глобальные связи");
+        ImGui.TextDisabled("При включении одного плагина выключается его пара. Выключение не включает пару обратно.");
+        foreach (var pair in Plugin.Config.GlobalPairs.ToList())
+        {
+            ImGui.Text($"{PluginLabel(pair.PluginA)}  ⇄  {PluginLabel(pair.PluginB)}");
+            ImGui.SameLine();
+            if (DrawProtectedRemoveButton($"Удалить###global-pair-{pair.PluginA}-{pair.PluginB}"))
+            { Plugin.Config.GlobalPairs.Remove(pair); Plugin.Save(); }
+        }
+        DrawGlobalPairPicker("global-pair-a", "Первый плагин");
+        if (focusedPlugin.TryGetValue("global-pair-a", out var first)) ImGui.Text($"Первый: {PluginLabel(first)}");
+        DrawGlobalPairPicker("global-pair-b", "Второй плагин");
+        if (focusedPlugin.TryGetValue("global-pair-b", out var second)) ImGui.Text($"Второй: {PluginLabel(second)}");
+        var valid = !string.IsNullOrWhiteSpace(first) && !string.IsNullOrWhiteSpace(second)
+                    && !first.Equals(second, StringComparison.OrdinalIgnoreCase)
+                    && !Plugin.Config.GlobalPairs.Any(pair =>
+                        pair.PluginA.Equals(first, StringComparison.OrdinalIgnoreCase) && pair.PluginB.Equals(second, StringComparison.OrdinalIgnoreCase)
+                        || pair.PluginA.Equals(second, StringComparison.OrdinalIgnoreCase) && pair.PluginB.Equals(first, StringComparison.OrdinalIgnoreCase));
+        ImGui.BeginDisabled(!valid);
+        if (ImGui.Button("+ Добавить глобальную связь"))
+        {
+            Plugin.Config.GlobalPairs.Add(new PluginPair { PluginA = first!, PluginB = second! });
+            focusedPlugin.Remove("global-pair-a"); focusedPlugin.Remove("global-pair-b"); Plugin.Save();
+        }
+        ImGui.EndDisabled();
+    }
+
+    private void DrawGlobalPairPicker(string scope, string title)
+    {
+        ImGui.Text(title);
+        pickerSearches.TryGetValue(scope, out var query); query ??= "";
+        ImGui.SetNextItemWidth(400);
+        ImGui.InputTextWithHint($"##{scope}-search", "Поиск по названию, ID или репозиторию", ref query, 160);
+        pickerSearches[scope] = query;
+        ImGui.BeginChild($"{scope}-results", new Vector2(0, 130), true);
+        foreach (var item in Plugin.Interface.InstalledPlugins
+                     .Where(x => query.Length == 0 || x.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
+                         || x.InternalName.Contains(query, StringComparison.OrdinalIgnoreCase)
+                         || PluginMetadata.InstalledFrom(x).Contains(query, StringComparison.OrdinalIgnoreCase))
+                     .OrderBy(x => x.Name).ThenBy(x => x.InternalName).Take(60))
+        {
+            DrawPluginIcon(item);
+            ImGui.SameLine();
+            var selected = focusedPlugin.TryGetValue(scope, out var id) && id.Equals(item.InternalName, StringComparison.OrdinalIgnoreCase);
+            if (ImGui.Selectable($"{item.Name} [{item.InternalName}]###{scope}-{item.InternalName}", selected)) focusedPlugin[scope] = item.InternalName;
+        }
+        ImGui.EndChild();
     }
 
     private static void DrawOpenPluginButton(Dalamud.Plugin.IExposedPlugin target, string id)

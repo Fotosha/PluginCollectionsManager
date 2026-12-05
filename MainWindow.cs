@@ -207,6 +207,7 @@ internal sealed class MainWindow : Window, IDisposable
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Обычный клик применяет правила этой коллекции. Ctrl-клик переключает только этот плагин.");
             ImGui.SameLine(); ImGui.Text(name);
             if (!name.Equals(member.InternalName, StringComparison.OrdinalIgnoreCase)) { ImGui.SameLine(); ImGui.TextDisabled(member.InternalName); }
+            if (pluginInfo is not null) DrawOpenPluginButton(pluginInfo, $"member-{collectionIndex}-{pluginIndex}");
             ImGui.SameLine(); if (ImGui.SmallButton($"＋ Условия###focus-{collectionIndex}-{member.InternalName}"))
             {
                 editingCollectionConditions = c; editingCollectionConditionPlugin = member.InternalName;
@@ -682,6 +683,7 @@ internal sealed class MainWindow : Window, IDisposable
             DrawPluginIcon(p);
             if (DrawSwitch($"switch-{p.InternalName}", on)) plugin.Queue.StartManual(p.InternalName, !on, ImGui.GetIO().KeyCtrl);
             ImGui.SameLine(); ImGui.Text(p.Name);
+            DrawOpenPluginButton(p, $"list-{p.InternalName}");
             if (Plugin.Config.Collections.Count > 0)
             {
                 ImGui.SameLine();
@@ -720,11 +722,42 @@ internal sealed class MainWindow : Window, IDisposable
 
     private void DrawSettings()
     {
+        ImGui.Text("Server Bar");
+        var showServerBar = Plugin.Config.ShowServerBar;
+        if (ImGui.Checkbox("Показывать кнопку в Server Bar", ref showServerBar))
+        {
+            Plugin.Config.ShowServerBar = showServerBar;
+            plugin.UpdateServerBar();
+            Plugin.Save();
+        }
+        if (showServerBar)
+        {
+            var mode = (int)Plugin.Config.ServerBarDisplay;
+            if (ImGui.Combo("Вид кнопки", ref mode, new[] { "Иконка", "Текст", "Иконка и текст" }, 3))
+            {
+                Plugin.Config.ServerBarDisplay = (ServerBarDisplayMode)mode;
+                plugin.UpdateServerBar();
+                Plugin.Save();
+            }
+            ImGui.TextDisabled("Значок Server Bar взят из игрового шрифта; иконка плагина отображается в каталоге Dalamud.");
+        }
+        ImGui.Separator();
         var timeout = Plugin.Config.PerPluginTimeoutSeconds; if (ImGui.SliderInt("Таймаут подтверждения, сек.", ref timeout, 3, 60)) { Plugin.Config.PerPluginTimeoutSeconds = timeout; Plugin.Save(); }
         var retries = Plugin.Config.RetryCount; if (ImGui.SliderInt("Повторных попыток", ref retries, 0, 5)) { Plugin.Config.RetryCount = retries; Plugin.Save(); }
         var settle = Plugin.Config.SettleDelayMilliseconds; if (ImGui.SliderInt("Пауза после подтверждения, мс", ref settle, 0, 2000)) { Plugin.Config.SettleDelayMilliseconds = settle; Plugin.Save(); }
         ImGui.Separator(); ImGui.TextWrapped("Менеджер ждёт фактический статус после каждой команды. При таймауте очередь останавливается: последующие плагины не переключаются.");
         if (!string.IsNullOrEmpty(plugin.Queue.LastError)) ImGui.TextColored(new Vector4(1, .4f, .35f, 1), plugin.Queue.LastError);
+    }
+
+    private static void DrawOpenPluginButton(Dalamud.Plugin.IExposedPlugin target, string id)
+    {
+        if (!target.HasMainUi && !target.HasConfigUi) return;
+        ImGui.SameLine();
+        ImGui.BeginDisabled(!target.IsLoaded);
+        if (ImGui.SmallButton($"Открыть###open-ui-{id}")) Plugin.OpenPluginUi(target);
+        ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip(!target.IsLoaded ? "Сначала включи плагин" : target.HasMainUi ? "Открыть главное окно" : "Открыть окно настроек");
     }
 
     private void DrawSearchableFocus(string scope, IEnumerable<string> ids)

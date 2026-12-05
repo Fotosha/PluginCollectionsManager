@@ -1,5 +1,6 @@
 using Dalamud.Game.Command;
 using Dalamud.Game.Gui.Dtr;
+using Dalamud.Game.Text.SeStringHandling;
 using Dalamud.Interface.Windowing;
 using Dalamud.IoC;
 using Dalamud.Plugin;
@@ -24,7 +25,7 @@ public sealed class Plugin : IDalamudPlugin
     internal readonly SwitchQueue Queue;
     internal readonly PluginIconCache Icons = new();
     private readonly MainWindow window;
-    private readonly IDtrBarEntry serverBarEntry;
+    private IDtrBarEntry? serverBarEntry;
 
     public Plugin()
     {
@@ -33,11 +34,7 @@ public sealed class Plugin : IDalamudPlugin
         Queue = new SwitchQueue();
         window = new MainWindow(this);
         Windows.AddWindow(window);
-        serverBarEntry = DtrBar.Get("Plugin Collections Manager");
-        serverBarEntry.Text = "Коллекции";
-        serverBarEntry.Tooltip = "Открыть менеджер коллекций плагинов";
-        serverBarEntry.OnClick = _ => Open();
-        serverBarEntry.Shown = true;
+        UpdateServerBar();
         Commands.AddHandler("/plugincollections", new CommandInfo(OnCommand)
         {
             HelpMessage = "Открыть менеджер или: run|on|off|toggle <коллекция>."
@@ -70,6 +67,44 @@ public sealed class Plugin : IDalamudPlugin
     private void Draw() => Windows.Draw();
     private void Open() => window.IsOpen = true;
 
+    internal void UpdateServerBar()
+    {
+        if (!Config.ShowServerBar)
+        {
+            serverBarEntry?.Remove();
+            serverBarEntry = null;
+            return;
+        }
+
+        serverBarEntry ??= DtrBar.Get("Plugin Collections Manager");
+        var text = new SeStringBuilder();
+        if (Config.ServerBarDisplay != ServerBarDisplayMode.Text)
+            text.AddIcon(BitmapFontIcon.GroupFinder);
+        if (Config.ServerBarDisplay == ServerBarDisplayMode.IconAndText)
+            text.AddText(" Коллекции");
+        else if (Config.ServerBarDisplay == ServerBarDisplayMode.Text)
+            text.AddText("Коллекции");
+        serverBarEntry.Text = text.Build();
+        serverBarEntry.Tooltip = "Открыть менеджер коллекций плагинов";
+        serverBarEntry.OnClick = _ => Open();
+        serverBarEntry.Shown = true;
+    }
+
+    internal static void OpenPluginUi(IExposedPlugin target)
+    {
+        if (!target.IsLoaded) return;
+        try
+        {
+            if (target.HasMainUi) target.OpenMainUi();
+            else if (target.HasConfigUi) target.OpenConfigUi();
+        }
+        catch (Exception exception)
+        {
+            Log.Warning(exception, "Could not open UI for {Plugin}", target.InternalName);
+            Chat.PrintError($"Не удалось открыть окно плагина «{target.Name}».");
+        }
+    }
+
     private void OnCommand(string command, string args)
     {
         var parts = args.Trim().Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
@@ -93,7 +128,7 @@ public sealed class Plugin : IDalamudPlugin
         Interface.UiBuilder.OpenConfigUi -= Open;
         Interface.UiBuilder.OpenMainUi -= Open;
         Commands.RemoveHandler("/plugincollections");
-        serverBarEntry.Remove();
+        serverBarEntry?.Remove();
         Save();
         Windows.RemoveAllWindows();
         window.Dispose();

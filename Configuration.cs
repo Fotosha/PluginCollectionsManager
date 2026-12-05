@@ -13,11 +13,20 @@ public sealed class Configuration : IPluginConfiguration
     public int RetryCount { get; set; } = 1;
     public int SettleDelayMilliseconds { get; set; } = 250;
     public bool ShowRepositories { get; set; } = true;
+    public bool ShowServerBar { get; set; } = true;
+    public ServerBarDisplayMode ServerBarDisplay { get; set; } = ServerBarDisplayMode.IconAndText;
     public bool FavoriteMiniMode { get; set; }
     public List<PluginCollection> Collections { get; set; } = [];
     public List<PluginPair> GlobalPairs { get; set; } = [];
     public List<MirrorRule> GlobalMirrorRules { get; set; } = [];
     public List<FavoriteLink> FavoriteLinks { get; set; } = [];
+}
+
+public enum ServerBarDisplayMode
+{
+    Icon,
+    Text,
+    IconAndText
 }
 
 [Serializable]

@@ -1,0 +1,8 @@
+{
+  "Author": "Fotoshka",
+  "Name": "Plugin Collections Manager",
+  "Punchline": "Коллекции и безопасное последовательное переключение плагинов.",
+  "Description": "Ручное управление установленными плагинами, коллекции с правилами и ожиданием фактического статуса после каждой команды.",
+  "ApplicableVersion": "any",
+  "Tags": ["utility", "plugin-management", "collections"]
+}

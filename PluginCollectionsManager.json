@@ -1,6 +1,8 @@
 {
   "Author": "Fotoshka",
   "Name": "Plugin Collections Manager",
+  "IconUrl": "https://raw.githubusercontent.com/Fotosha/PluginCollectionsManager/main/images/icon.png",
+  "RepoUrl": "https://github.com/Fotosha/PluginCollectionsManager",
   "Punchline": "Коллекции и безопасное последовательное переключение плагинов.",
   "Description": "Ручное управление установленными плагинами, коллекции с правилами и ожиданием фактического статуса после каждой команды.",
   "ApplicableVersion": "any",

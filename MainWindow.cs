@@ -55,8 +55,8 @@ internal sealed class MainWindow : Window, IDisposable
         SizeConstraints = new WindowSizeConstraints { MinimumSize = new Vector2(1020, 650), MaximumSize = new Vector2(float.MaxValue, float.MaxValue) };
         Size = new Vector2(1180, 780);
         SizeCondition = ImGuiCond.FirstUseEver;
-        AllowPinning = false;
-        AllowClickthrough = false;
+        AllowPinning = true;
+        AllowClickthrough = true;
         // The manager itself must load with Dalamud, but its window should never open by itself.
         IsOpen = false;
     }
@@ -64,6 +64,8 @@ internal sealed class MainWindow : Window, IDisposable
     public override void Draw()
     {
         ImGui.SetWindowFontScale(1.08f);
+        // Keep custom control padding away from Dalamud's title-bar buttons.
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new Vector2(11, 7));
         if (ImGui.BeginTabBar("tabs"))
         {
             if (ImGui.BeginTabItem("Коллекции")) { DrawCollections(); ImGui.EndTabItem(); }
@@ -71,6 +73,7 @@ internal sealed class MainWindow : Window, IDisposable
             if (ImGui.BeginTabItem("Общие настройки")) { DrawSettings(); ImGui.EndTabItem(); }
             ImGui.EndTabBar();
         }
+        ImGui.PopStyleVar();
     }
 
     public override void PreDraw()
@@ -98,7 +101,6 @@ internal sealed class MainWindow : Window, IDisposable
         Color(ImGuiCol.CheckMark, new Vector4(.95f, .60f, .66f, 1));
         Color(ImGuiCol.Separator, new Vector4(.37f, .30f, .37f, 1));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(18, 15));
-        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new Vector2(11, 7));
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(12, 10));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, 10f);
         ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 7f);
@@ -106,7 +108,7 @@ internal sealed class MainWindow : Window, IDisposable
 
     public override void PostDraw()
     {
-        ImGui.PopStyleVar(5);
+        ImGui.PopStyleVar(4);
         ImGui.PopStyleColor(pushedThemeColors);
     }
 
@@ -137,7 +139,7 @@ internal sealed class MainWindow : Window, IDisposable
     private void DrawCollection(PluginCollection c, int collectionIndex)
     {
         var collectionHeight = c.Expanded
-            ? 225 + (string.IsNullOrWhiteSpace(c.Description) ? 0 : 28)
+            ? 300 + (string.IsNullOrWhiteSpace(c.Description) ? 0 : 28)
                 + c.Members.Sum(member => CollectionMemberHeight(c, member) + 10)
             : 64;
         ImGui.BeginChild($"collection-card-{collectionIndex}", new Vector2(0, collectionHeight), true, ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
@@ -150,7 +152,6 @@ internal sealed class MainWindow : Window, IDisposable
         if (ImGui.SmallButton($"{(fullyEnabled ? "● Выключить" : "● Включить")}###collection-toggle-{collectionIndex}"))
             plugin.Queue.StartCollection(c, !fullyEnabled, ImGui.GetIO().KeyCtrl);
         ImGui.EndDisabled();
-        ImGui.SameLine(); DrawCollectionChatCommands(c, collectionIndex);
         ImGui.SameLine(ImGui.GetWindowWidth() - 82);
         ImGui.BeginDisabled(collectionIndex == 0);
         if (ImGui.ArrowButton($"collection-up-{collectionIndex}", ImGuiDir.Up))
@@ -179,13 +180,12 @@ internal sealed class MainWindow : Window, IDisposable
             editingCollectionIndex = collectionIndex; editCollectionName = c.Name; editCollectionDescription = c.Description;
             editCollectionPopupPending = true;
         }
-        ImGui.SameLine(); ImGui.TextDisabled(plugin.Queue.Status);
         if (!string.IsNullOrWhiteSpace(c.Description)) ImGui.TextDisabled(c.Description);
         if (ImGui.Button($"+ Добавить плагины###collection-open-picker-{collectionIndex}"))
         {
             editingCollectionMembers = c; collectionPickerSearch = ""; collectionPickerSelected.Clear(); collectionPickerPending = true;
         }
-        ImGui.SameLine(); ImGui.TextDisabled($"Участников: {c.Members.Count}");
+        DrawCollectionChatCommands(c, collectionIndex);
         ImGui.Separator();
         for (var pluginIndex = 0; pluginIndex < c.Members.Count; pluginIndex++)
         {
@@ -255,31 +255,25 @@ internal sealed class MainWindow : Window, IDisposable
 
     private static void DrawCollectionChatCommands(PluginCollection collection, int index)
     {
-        var popupId = $"collection-chat-{index}";
-        if (ImGui.SmallButton($"Чат###chat-{index}")) ImGui.OpenPopup(popupId);
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Команды этой коллекции для чата и макросов");
-        if (!ImGui.BeginPopup(popupId)) return;
-        ImGui.TextColored(new Vector4(.93f, .66f, .70f, 1), $"Команды: {collection.Name}");
-        foreach (var (action, label) in new[] { ("toggle", "Переключить"), ("on", "Включить"), ("off", "Выключить") })
+        ImGui.TextColored(new Vector4(.93f, .66f, .70f, 1), "Команды для чата и макроса:");
+        foreach (var (action, label) in new[] { ("on", "Включить"), ("off", "Выключить"), ("toggle", "Переключить") })
         {
             var command = $"/plugincollections {action} \"{collection.Name}\"";
             ImGui.Text($"{label}: {command}");
             ImGui.SameLine();
             if (ImGui.SmallButton($"Копировать###copy-command-{index}-{action}")) ImGui.SetClipboardText(command);
         }
-        ImGui.TextDisabled("После переименования коллекции скопируй команду заново.");
-        ImGui.EndPopup();
     }
 
     private static bool DrawProtectedRemoveButton(string label)
     {
-        var controlHeld = ImGui.GetIO().KeyCtrl;
-        ImGui.BeginDisabled(!controlHeld);
+        var shortcutHeld = ImGui.GetIO().KeyCtrl && ImGui.GetIO().KeyShift;
+        ImGui.BeginDisabled(!shortcutHeld);
         var clicked = ImGui.SmallButton(label);
         ImGui.EndDisabled();
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-            ImGui.SetTooltip("Для удаления удерживай Ctrl. Ctrl + Shift тоже подходит.");
-        return clicked && controlHeld;
+            ImGui.SetTooltip("Для удаления удерживай Ctrl + Shift.");
+        return clicked && shortcutHeld;
     }
 
     private void DrawCollectionMembersDialog()

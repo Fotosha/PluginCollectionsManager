@@ -19,6 +19,13 @@ internal sealed unsafe class SwitchQueue
     private readonly Stopwatch completedClock = new();
     private readonly ConcurrentQueue<(string Name, PluginListInvalidationKind Kind)> lifecycleEvents = new();
     private bool lifecycleConfirmed;
+    private readonly List<string> completedActions = [];
+    private readonly List<string> skippedActions = [];
+    private string operationLabel = "";
+    public bool HasCompletedReport { get; private set; }
+    public string ReportTitle { get; private set; } = "";
+    public string ReportDetails { get; private set; } = "";
+    public bool ReportIsError { get; private set; }
     public string Status { get; private set; } = "Готов.";
     public string? LastError { get; private set; }
     public bool IsBusy => current is not null || operations.Count > 0;
@@ -49,12 +56,15 @@ internal sealed unsafe class SwitchQueue
         Preview = operations.Where(x => FindPlugin(x.Name)?.IsLoaded != x.Enabled)
             .Select(x => $"{(x.Enabled ? "Включить" : "Выключить")} {FindPlugin(x.Name)?.Name ?? x.Name} [{x.Name}] — {x.Source}").ToArray();
         Conflicts = conflicts.OrderBy(x => x).ToArray();
+        PrepareOperation($"Коллекция «{collection.Name}»");
         if (conflicts.Count > 0)
         {
             operations.Clear();
             Status = $"Конфликт в коллекции «{collection.Name}»: {string.Join(", ", conflicts)}. Очередь не запущена.";
+            SetError(Status);
             return;
         }
+        PutDisablesFirst();
         Status = $"Очередь «{collection.Name}»: {operations.Count} действий.";
     }
 
@@ -75,6 +85,8 @@ internal sealed unsafe class SwitchQueue
             EnqueueMirrorEffects(link.Rules, selected, true, $"условие связи «{link.Name}»");
         }
         Enqueue(selected, true, $"связь «{link.Name}»");
+        PrepareOperation($"Связь «{link.Name}»");
+        PutDisablesFirst();
         Status = $"Переключение связи «{link.Name}».";
     }
 
@@ -87,6 +99,8 @@ internal sealed unsafe class SwitchQueue
             if (IsEnabled(id)) EnqueueMirrorEffects(link.Rules, id, false, $"условие связи «{link.Name}»");
             Enqueue(id, false, $"связь «{link.Name}»");
         }
+        PrepareOperation($"Связь «{link.Name}»");
+        PutDisablesFirst();
         Status = $"Выключение всех участников связи «{link.Name}».";
     }
 
@@ -96,6 +110,8 @@ internal sealed unsafe class SwitchQueue
         Cancel(false);
         if (enable && !bypassRules) EnqueueGlobalConflicts(pluginName);
         Enqueue(pluginName, enable, "вручную");
+        PrepareOperation($"Плагин «{pluginName}»");
+        PutDisablesFirst();
         Status = $"Ручное переключение: {pluginName}.";
     }
 
@@ -107,12 +123,15 @@ internal sealed unsafe class SwitchQueue
         if (enable) EnqueueGlobalConflicts(pluginName, collection.Members.Select(x => x.InternalName));
         EnqueueMirrorEffects(collection.MirrorRules, pluginName, enable, $"правило «{collection.Name}»");
         Enqueue(pluginName, enable, $"коллекция «{collection.Name}»");
+        PrepareOperation($"Плагин «{pluginName}» в «{collection.Name}»");
+        PutDisablesFirst();
         Status = $"Переключение {pluginName} по правилам «{collection.Name}».";
     }
 
     public void Cancel(bool report = true)
     {
         operations.Clear();
+        if (report) operationLabel = "";
         if (current is not null)
         {
             if (report) Status = $"Следующие действия отменены. Жду завершения операции с {current.Name}.";
@@ -129,6 +148,42 @@ internal sealed unsafe class SwitchQueue
         if (!IsBusy) return false;
         Status = "Дождись завершения текущего переключения или отмени оставшиеся действия.";
         return true;
+    }
+
+    private void PrepareOperation(string label)
+    {
+        operationLabel = label;
+        completedActions.Clear(); skippedActions.Clear();
+        LastError = null;
+        HasCompletedReport = false;
+        ReportTitle = ReportDetails = "";
+    }
+
+    // Mirrored conditions can enqueue "enable counterpart" before "disable trigger".
+    // Always finish all removals before any additions to avoid briefly loading both plugins.
+    private void PutDisablesFirst()
+    {
+        var reordered = operations.Where(x => !x.Enabled).Concat(operations.Where(x => x.Enabled)).ToArray();
+        operations.Clear();
+        foreach (var item in reordered) operations.Enqueue(item);
+    }
+
+    private void SetError(string reason)
+    {
+        ReportIsError = true;
+        HasCompletedReport = true;
+        ReportTitle = "Ошибка переключения";
+        ReportDetails = $"{operationLabel}: {reason}\nВыполнено: {string.Join(", ", completedActions.DefaultIfEmpty("нет"))}.\nНе выполнено: {string.Join(", ", operations.Select(x => x.Name).Prepend(current?.Name ?? "").Where(x => x.Length > 0).DefaultIfEmpty("нет"))}.";
+    }
+
+    private void FinishIfComplete()
+    {
+        if (IsBusy || HasCompletedReport || operationLabel.Length == 0) return;
+        ReportIsError = false;
+        HasCompletedReport = true;
+        ReportTitle = "Успешно";
+        ReportDetails = $"{operationLabel}: выполнено {completedActions.Count}, уже в нужном состоянии {skippedActions.Count}.";
+        Status = ReportTitle;
     }
 
     public void OnActivePluginsChanged(IActivePluginsChangedEventArgs args)
@@ -184,11 +239,12 @@ internal sealed unsafe class SwitchQueue
         }
         if (current is null)
         {
-            if (!operations.TryDequeue(out var next)) return;
+            if (!operations.TryDequeue(out var next)) { FinishIfComplete(); return; }
             current = next;
             if (FindPlugin(current.Name) is { } installed && installed.IsLoaded == current.Enabled)
             {
                 Status = $"Пропущено: {current.Name} уже {(current.Enabled ? "включён" : "выключен")}.";
+                skippedActions.Add(current.Name);
                 current = null;
                 return;
             }
@@ -200,6 +256,7 @@ internal sealed unsafe class SwitchQueue
         {
             if (completedClock.ElapsedMilliseconds < Plugin.Config.SettleDelayMilliseconds) return;
             Status = $"✓ {current.Name}: {(current.Enabled ? "включён" : "выключен")}.";
+            completedActions.Add($"{current.Name} ({(current.Enabled ? "вкл" : "выкл")})");
             current = null;
             return;
         }
@@ -208,6 +265,7 @@ internal sealed unsafe class SwitchQueue
         // A missing completion event may mean Dalamud is still loading/unloading.
         // Retrying now would overlap lifecycle operations and can crash the game.
         LastError = $"Не подтверждено завершение {(current.Enabled ? "загрузки" : "выгрузки")} «{current.Name}» за {Plugin.Config.PerPluginTimeoutSeconds} с. Очередь остановлена без повторной команды.";
+        SetError(LastError);
         Status = "Остановка: " + LastError;
         Plugin.Chat.PrintError("[Коллекции] " + LastError);
         operations.Clear(); current = null;
@@ -219,6 +277,7 @@ internal sealed unsafe class SwitchQueue
         if (FindPlugin(current.Name) is null)
         {
             LastError = $"Плагин «{current.Name}» не найден среди установленных.";
+            SetError(LastError);
             Status = "Остановка: " + LastError; operations.Clear(); current = null; return;
         }
         lifecycleConfirmed = false;

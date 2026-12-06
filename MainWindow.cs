@@ -115,6 +115,12 @@ internal sealed class MainWindow : Window, IDisposable
     private void DrawCollections()
     {
         ImGui.Spacing();
+        if (plugin.Queue.HasCompletedReport)
+        {
+            var color = plugin.Queue.ReportIsError ? new Vector4(.98f, .55f, .58f, 1) : new Vector4(.53f, .91f, .68f, 1);
+            ImGui.TextColored(color, plugin.Queue.ReportTitle);
+            if (plugin.Queue.ReportIsError) ImGui.TextWrapped(plugin.Queue.ReportDetails);
+        }
         ImGui.TextColored(new Vector4(.96f, .88f, .90f, 1), "Коллекции плагинов");
         ImGui.TextDisabled("Включай наборы целиком или переключай избранные связи одним нажатием.");
         var favoriteColumns = FavoriteColumns();
@@ -139,18 +145,27 @@ internal sealed class MainWindow : Window, IDisposable
     private void DrawCollection(PluginCollection c, int collectionIndex)
     {
         var collectionHeight = c.Expanded
-            ? 300 + (string.IsNullOrWhiteSpace(c.Description) ? 0 : 28)
+            ? 142 + (string.IsNullOrWhiteSpace(c.Description) ? 0 : 28)
                 + c.Members.Sum(member => CollectionMemberHeight(c, member) + 10)
-            : 64;
+            : 58;
         ImGui.BeginChild($"collection-card-{collectionIndex}", new Vector2(0, collectionHeight), true, ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
         var loaded = c.Members.Count(x => SwitchQueue.IsEnabled(x.InternalName));
         var fullyEnabled = c.Members.Count > 0 && loaded == c.Members.Count;
-        if (ImGui.SmallButton($"{(c.Expanded ? "-" : "+")}###collection-expand-{collectionIndex}")) { c.Expanded = !c.Expanded; Plugin.Save(); }
+        if (ImGui.Button($"{(c.Expanded ? "▼" : "▶")}###collection-expand-{collectionIndex}")) { c.Expanded = !c.Expanded; Plugin.Save(); }
         if (ImGui.IsItemHovered()) ImGui.SetTooltip(c.Expanded ? "Свернуть коллекцию" : "Развернуть коллекцию");
-        ImGui.SameLine(); ImGui.Text($"{c.Name}   ·   {loaded} из {c.Members.Count} включено");
+        ImGui.SameLine(); ImGui.Text(c.Name);
+        ImGui.SameLine(); if (ImGui.SmallButton($"✎###edit-{c.Name}"))
+        {
+            editingCollectionIndex = collectionIndex; editCollectionName = c.Name; editCollectionDescription = c.Description;
+            editCollectionPopupPending = true;
+        }
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Название и описание");
+        ImGui.SameLine(); ImGui.TextDisabled($"{loaded} из {c.Members.Count} включено");
         ImGui.SameLine(); ImGui.BeginDisabled(c.Members.Count == 0);
+        if (fullyEnabled) ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(.12f, .52f, .38f, 1));
         if (ImGui.SmallButton($"{(fullyEnabled ? "● Выключить" : "● Включить")}###collection-toggle-{collectionIndex}"))
             plugin.Queue.StartCollection(c, !fullyEnabled, ImGui.GetIO().KeyCtrl);
+        if (fullyEnabled) ImGui.PopStyleColor();
         ImGui.EndDisabled();
         ImGui.SameLine(ImGui.GetWindowWidth() - 82);
         ImGui.BeginDisabled(collectionIndex == 0);
@@ -162,31 +177,21 @@ internal sealed class MainWindow : Window, IDisposable
         { (Plugin.Config.Collections[collectionIndex + 1], Plugin.Config.Collections[collectionIndex]) = (c, Plugin.Config.Collections[collectionIndex + 1]); Plugin.Save(); }
         ImGui.EndDisabled();
         if (!c.Expanded) { ImGui.EndChild(); return; }
-        var priorControl = false;
-        if (!fullyEnabled && loaded > 0)
-        {
-            if (ImGui.Button($"Выключить включённые###off-{c.Name}")) plugin.Queue.StartCollection(c, false, ImGui.GetIO().KeyCtrl);
-            priorControl = true;
-        }
         if (plugin.Queue.IsBusy)
         {
-            if (priorControl) ImGui.SameLine();
             if (ImGui.Button("Отменить")) plugin.Queue.Cancel();
-            priorControl = true;
-        }
-        if (priorControl) ImGui.SameLine();
-        if (ImGui.Button($"Название и описание###edit-{c.Name}"))
-        {
-            editingCollectionIndex = collectionIndex; editCollectionName = c.Name; editCollectionDescription = c.Description;
-            editCollectionPopupPending = true;
         }
         if (!string.IsNullOrWhiteSpace(c.Description)) ImGui.TextDisabled(c.Description);
         if (ImGui.Button($"+ Добавить плагины###collection-open-picker-{collectionIndex}"))
         {
             editingCollectionMembers = c; collectionPickerSearch = ""; collectionPickerSelected.Clear(); collectionPickerPending = true;
         }
-        DrawCollectionChatCommands(c, collectionIndex);
         ImGui.Separator();
+        if (ImGui.BeginTable($"collection-content-{collectionIndex}", 2, ImGuiTableFlags.SizingStretchProp | ImGuiTableFlags.BordersInnerV))
+        {
+        ImGui.TableSetupColumn("Плагины", ImGuiTableColumnFlags.WidthStretch, 3f);
+        ImGui.TableSetupColumn("Команды", ImGuiTableColumnFlags.WidthStretch, 1f);
+        ImGui.TableNextRow(); ImGui.TableNextColumn();
         for (var pluginIndex = 0; pluginIndex < c.Members.Count; pluginIndex++)
         {
             var reordered = false;
@@ -199,28 +204,32 @@ internal sealed class MainWindow : Window, IDisposable
             ImGui.PushStyleColor(ImGuiCol.ChildBg, background);
             var mirror = c.MirrorRules.FirstOrDefault(x => x.TriggerPlugin.Equals(member.InternalName, StringComparison.OrdinalIgnoreCase));
             ImGui.BeginChild($"collection-member-{collectionIndex}-{pluginIndex}", new Vector2(0, CollectionMemberHeight(c, member)), true);
-            DrawPluginIcon(pluginInfo);
+            if (ImGui.BeginTable($"member-line-{collectionIndex}-{pluginIndex}", 6, ImGuiTableFlags.SizingStretchProp))
+            {
+            ImGui.TableSetupColumn("Иконка", ImGuiTableColumnFlags.WidthFixed, 32);
+            ImGui.TableSetupColumn("Статус", ImGuiTableColumnFlags.WidthFixed, 94);
+            ImGui.TableSetupColumn("Название", ImGuiTableColumnFlags.WidthStretch);
+            ImGui.TableSetupColumn("С коллекцией", ImGuiTableColumnFlags.WidthFixed, 174);
+            ImGui.TableSetupColumn("Удалить", ImGuiTableColumnFlags.WidthFixed, 35);
+            ImGui.TableSetupColumn("Порядок", ImGuiTableColumnFlags.WidthFixed, 72);
+            ImGui.TableNextRow(); ImGui.TableNextColumn(); DrawPluginIcon(pluginInfo, false);
+            ImGui.TableNextColumn();
             if (DrawSwitch($"member-{c.Name}-{member.InternalName}", on))
             {
                 if (ImGui.GetIO().KeyCtrl) plugin.Queue.StartManual(member.InternalName, !on, true);
                 else plugin.Queue.StartFromCollection(c, member.InternalName, !on);
             }
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Обычный клик применяет правила этой коллекции. Ctrl-клик переключает только этот плагин.");
-            ImGui.SameLine(); ImGui.Text(name);
+            ImGui.TableNextColumn(); ImGui.Text(name);
             if (!name.Equals(member.InternalName, StringComparison.OrdinalIgnoreCase)) { ImGui.SameLine(); ImGui.TextDisabled(member.InternalName); }
             if (pluginInfo is not null) DrawOpenPluginButton(pluginInfo, $"member-{collectionIndex}-{pluginIndex}");
-            ImGui.SameLine(); if (ImGui.SmallButton($"＋ Условия###focus-{collectionIndex}-{member.InternalName}"))
-            {
-                editingCollectionConditions = c; editingCollectionConditionPlugin = member.InternalName;
-                collectionConditionSearch = ""; collectionConditionEnable = false; collectionConditionPopupPending = true;
-            }
             var disableWithCollection = member.DisableWithCollection;
-            ImGui.SameLine();
+            ImGui.TableNextColumn();
             if (ImGui.Checkbox($"Выкл. с коллекцией###disable-{c.Name}-{member.InternalName}", ref disableWithCollection))
             { member.DisableWithCollection = disableWithCollection; Plugin.Save(); }
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Галочка: выключать вместе с коллекцией. Без галочки: включать с коллекцией, но оставлять включённым при её выключении.");
-            ImGui.SameLine(); if (DrawProtectedRemoveButton($"Убрать###remove-{c.Name}-{member.InternalName}")) { c.Members.RemoveAt(pluginIndex); Plugin.Save(); ImGui.EndChild(); ImGui.PopStyleColor(); break; }
-            ImGui.SameLine(ImGui.GetWindowWidth() - 82);
+            ImGui.TableNextColumn(); if (DrawProtectedRemoveButton($"🗑###remove-{c.Name}-{member.InternalName}")) { c.Members.RemoveAt(pluginIndex); Plugin.Save(); ImGui.EndTable(); ImGui.EndChild(); ImGui.PopStyleColor(); break; }
+            ImGui.TableNextColumn();
             ImGui.BeginDisabled(pluginIndex == 0);
             if (ImGui.ArrowButton($"member-up-{collectionIndex}-{pluginIndex}", ImGuiDir.Up))
             { (c.Members[pluginIndex - 1], c.Members[pluginIndex]) = (member, c.Members[pluginIndex - 1]); Plugin.Save(); reordered = true; }
@@ -229,6 +238,13 @@ internal sealed class MainWindow : Window, IDisposable
             if (ImGui.ArrowButton($"member-down-{collectionIndex}-{pluginIndex}", ImGuiDir.Down))
             { (c.Members[pluginIndex + 1], c.Members[pluginIndex]) = (member, c.Members[pluginIndex + 1]); Plugin.Save(); reordered = true; }
             ImGui.EndDisabled();
+            ImGui.EndTable();
+            }
+            if (ImGui.SmallButton($"＋ Условия###focus-{collectionIndex}-{member.InternalName}"))
+            {
+                editingCollectionConditions = c; editingCollectionConditionPlugin = member.InternalName;
+                collectionConditionSearch = ""; collectionConditionEnable = false; collectionConditionPopupPending = true;
+            }
             foreach (var globalPartner in globalPartners)
             {
                 var partnerInCollection = c.Members.Any(x => x.InternalName.Equals(globalPartner, StringComparison.OrdinalIgnoreCase));
@@ -253,25 +269,31 @@ internal sealed class MainWindow : Window, IDisposable
             ImGui.EndChild(); ImGui.PopStyleColor();
             if (reordered) break;
         }
+        ImGui.TableNextColumn();
+        DrawCollectionChatCommands(c, collectionIndex);
+        ImGui.EndTable();
+        }
         ImGui.EndChild();
     }
 
     private static int CollectionMemberHeight(PluginCollection collection, CollectionPlugin member)
     {
         var rule = collection.MirrorRules.FirstOrDefault(x => x.TriggerPlugin.Equals(member.InternalName, StringComparison.OrdinalIgnoreCase));
-        var baseHeight = rule is null ? 68 : Math.Clamp(90 + (rule.EnableWhenEnabled.Count + rule.DisableWhenEnabled.Count) * 24, 125, 230);
+        var baseHeight = rule is null ? 82 : Math.Clamp(105 + (rule.EnableWhenEnabled.Count + rule.DisableWhenEnabled.Count) * 24, 140, 245);
         return baseHeight + GlobalCounterparts(member.InternalName).Count() * 28;
     }
 
     private static void DrawCollectionChatCommands(PluginCollection collection, int index)
     {
-        ImGui.TextColored(new Vector4(.93f, .66f, .70f, 1), "Команды для чата и макроса:");
+        ImGui.TextColored(new Vector4(.93f, .66f, .70f, 1), "Команды для макроса");
         foreach (var (action, label) in new[] { ("on", "Включить"), ("off", "Выключить"), ("toggle", "Переключить") })
         {
             var command = $"/plugincollections {action} \"{collection.Name}\"";
-            ImGui.Text($"{label}: {command}");
+            ImGui.Text(label);
             ImGui.SameLine();
-            if (ImGui.SmallButton($"Копировать###copy-command-{index}-{action}")) ImGui.SetClipboardText(command);
+            if (ImGui.SmallButton($"⧉###copy-command-{index}-{action}")) ImGui.SetClipboardText(command);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Скопировать команду");
+            ImGui.TextWrapped(command);
         }
     }
 
@@ -922,7 +944,7 @@ internal sealed class MainWindow : Window, IDisposable
         return clicked;
     }
 
-    private void DrawPluginIcon(Dalamud.Plugin.IExposedPlugin? item)
+    private void DrawPluginIcon(Dalamud.Plugin.IExposedPlugin? item, bool inline = true)
     {
         // Reserve a fixed icon column even if an icon is missing or the row is clipped.
         var icon = item is not null && ImGui.IsRectVisible(new Vector2(26, 26)) ? plugin.Icons.Get(item) : null;
@@ -941,7 +963,7 @@ internal sealed class MainWindow : Window, IDisposable
             draw.AddText(start + (new Vector2(26, 26) - size) / 2, ink, label);
             if (ImGui.IsItemHovered()) ImGui.SetTooltip(dev ? "Dev-плагин без иконки" : "Плагин без иконки");
         }
-        ImGui.SameLine();
+        if (inline) ImGui.SameLine();
     }
 
     private void DrawMirrorRules(List<MirrorRule> rules, string id)

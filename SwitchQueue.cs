@@ -26,6 +26,7 @@ internal sealed unsafe class SwitchQueue
     public string ReportTitle { get; private set; } = "";
     public string ReportDetails { get; private set; } = "";
     public bool ReportIsError { get; private set; }
+    public void DismissReport() => HasCompletedReport = false;
     public string Status { get; private set; } = "Готов.";
     public string? LastError { get; private set; }
     public bool IsBusy => current is not null || operations.Count > 0;

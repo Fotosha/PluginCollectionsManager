@@ -74,6 +74,42 @@ internal sealed class MainWindow : Window, IDisposable
             ImGui.EndTabBar();
         }
         ImGui.PopStyleVar();
+        DrawSwitchReport();
+    }
+
+    private void DrawSwitchReport()
+    {
+        if (!plugin.Queue.HasCompletedReport) return;
+        var hostPosition = ImGui.GetWindowPos();
+        var hostSize = ImGui.GetWindowSize();
+        var width = Math.Min(430f, hostSize.X - 32f);
+        ImGui.SetNextWindowPos(hostPosition + new Vector2(hostSize.X - width - 18f, 64f), ImGuiCond.Always);
+        ImGui.SetNextWindowSize(new Vector2(width, plugin.Queue.ReportIsError ? 150f : 92f), ImGuiCond.Always);
+        ImGui.PushStyleColor(ImGuiCol.WindowBg, plugin.Queue.ReportIsError
+            ? new Vector4(.29f, .15f, .20f, .98f) : new Vector4(.13f, .27f, .22f, .98f));
+        if (ImGui.Begin("Результат переключения###pcm-switch-report", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoMove))
+        {
+            ImGui.TextColored(plugin.Queue.ReportIsError ? new Vector4(1f, .69f, .71f, 1) : new Vector4(.62f, .96f, .72f, 1), plugin.Queue.ReportTitle);
+            if (plugin.Queue.ReportIsError)
+            {
+                ImGui.TextWrapped(plugin.Queue.ReportDetails.Split('\n')[0]);
+                if (ImGui.SmallButton("Подробнее")) ImGui.OpenPopup("Подробности переключения");
+                ImGui.SameLine();
+            }
+            else ImGui.TextWrapped(plugin.Queue.ReportDetails);
+            if (ImGui.SmallButton("Закрыть")) plugin.Queue.DismissReport();
+            if (ImGui.BeginPopupModal("Подробности переключения", ImGuiWindowFlags.AlwaysAutoResize))
+            {
+                ImGui.TextColored(new Vector4(1f, .69f, .71f, 1), plugin.Queue.ReportTitle);
+                ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + 540f);
+                ImGui.TextWrapped(plugin.Queue.ReportDetails);
+                ImGui.PopTextWrapPos();
+                if (ImGui.Button("Готово")) ImGui.CloseCurrentPopup();
+                ImGui.EndPopup();
+            }
+        }
+        ImGui.End();
+        ImGui.PopStyleColor();
     }
 
     public override void PreDraw()
@@ -115,12 +151,6 @@ internal sealed class MainWindow : Window, IDisposable
     private void DrawCollections()
     {
         ImGui.Spacing();
-        if (plugin.Queue.HasCompletedReport)
-        {
-            var color = plugin.Queue.ReportIsError ? new Vector4(.98f, .55f, .58f, 1) : new Vector4(.53f, .91f, .68f, 1);
-            ImGui.TextColored(color, plugin.Queue.ReportTitle);
-            if (plugin.Queue.ReportIsError) ImGui.TextWrapped(plugin.Queue.ReportDetails);
-        }
         ImGui.TextColored(new Vector4(.96f, .88f, .90f, 1), "Коллекции плагинов");
         ImGui.TextDisabled("Включай наборы целиком или переключай избранные связи одним нажатием.");
         var favoriteColumns = FavoriteColumns();

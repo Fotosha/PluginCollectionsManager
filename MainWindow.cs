@@ -15,6 +15,14 @@ internal sealed class MainWindow : Window, IDisposable
     private string newCollectionName = "";
     private string newCollectionDescription = "";
     private string collectionNameError = "";
+    private bool scrollCollectionsToTop;
+    private PluginCollection? deletingCollection;
+    private bool deleteCollectionPopupPending;
+    private bool globalPairPopupPending;
+    private string globalPrimarySearch = "";
+    private string globalConflictSearch = "";
+    private string globalPrimaryId = "";
+    private string globalConflictId = "";
     private int editingCollectionIndex = -1;
     private bool editCollectionPopupPending;
     private string editCollectionName = "";
@@ -150,6 +158,7 @@ internal sealed class MainWindow : Window, IDisposable
 
     private void DrawCollections()
     {
+        if (scrollCollectionsToTop) { ImGui.SetScrollY(0); scrollCollectionsToTop = false; }
         ImGui.Spacing();
         ImGui.TextColored(new Vector4(.96f, .88f, .90f, 1), "Коллекции плагинов");
         ImGui.TextDisabled("Включай наборы целиком или переключай избранные связи одним нажатием.");
@@ -170,15 +179,23 @@ internal sealed class MainWindow : Window, IDisposable
         DrawEditCollectionDialog();
         DrawCollectionMembersDialog();
         DrawCollectionConditionsDialog();
+        DrawDeleteCollectionDialog();
     }
 
     private void DrawCollection(PluginCollection c, int collectionIndex)
     {
+        var membersHeight = c.Members.Sum(member => CollectionMemberHeight(c, member) + 10);
         var collectionHeight = c.Expanded
-            ? 112 + (string.IsNullOrWhiteSpace(c.Description) ? 0 : 28)
-                + c.Members.Sum(member => CollectionMemberHeight(c, member) + 10)
+            ? 112 + (string.IsNullOrWhiteSpace(c.Description) ? 0 : 28) + Math.Max(300, membersHeight)
             : 64;
         ImGui.BeginChild($"collection-card-{collectionIndex}", new Vector2(0, collectionHeight), true, ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
+        if (c.Expanded)
+        {
+            var headerStart = ImGui.GetCursorScreenPos() - new Vector2(7, 7);
+            ImGui.GetWindowDrawList().AddRectFilled(headerStart,
+                headerStart + new Vector2(ImGui.GetContentRegionAvail().X + 14, 52),
+                ImGui.ColorConvertFloat4ToU32(new Vector4(.25f, .22f, .31f, 1)), 5);
+        }
         var loaded = c.Members.Count(x => SwitchQueue.IsEnabled(x.InternalName));
         var fullyEnabled = c.Members.Count > 0 && loaded == c.Members.Count;
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new Vector2(14, 9));
@@ -200,16 +217,6 @@ internal sealed class MainWindow : Window, IDisposable
             plugin.Queue.StartCollection(c, !fullyEnabled, ImGui.GetIO().KeyCtrl);
         if (fullyEnabled) ImGui.PopStyleColor();
         ImGui.EndDisabled();
-        if (c.Expanded)
-        {
-            ImGui.SameLine();
-            if (ImGui.SmallButton($"Команды###collection-commands-{collectionIndex}")) ImGui.OpenPopup($"commands-popup-{collectionIndex}");
-            if (ImGui.BeginPopup($"commands-popup-{collectionIndex}"))
-            {
-                DrawCollectionChatCommands(c, collectionIndex);
-                ImGui.EndPopup();
-            }
-        }
         ImGui.SameLine(ImGui.GetWindowWidth() - 82);
         ImGui.BeginDisabled(collectionIndex == 0);
         if (ImGui.ArrowButton($"collection-up-{collectionIndex}", ImGuiDir.Up))
@@ -229,7 +236,18 @@ internal sealed class MainWindow : Window, IDisposable
         {
             editingCollectionMembers = c; collectionPickerSearch = ""; collectionPickerSelected.Clear(); collectionPickerPending = true;
         }
+        ImGui.SameLine();
+        if (DrawProtectedRemoveButton($"Удалить коллекцию###delete-collection-{collectionIndex}"))
+        {
+            deletingCollection = c;
+            deleteCollectionPopupPending = true;
+        }
         ImGui.Separator();
+        if (ImGui.BeginTable($"collection-content-{collectionIndex}", 2, ImGuiTableFlags.SizingStretchProp | ImGuiTableFlags.BordersInnerV))
+        {
+        ImGui.TableSetupColumn("Плагины", ImGuiTableColumnFlags.WidthStretch, 3f);
+        ImGui.TableSetupColumn("Команды", ImGuiTableColumnFlags.WidthStretch, 1f);
+        ImGui.TableNextRow(); ImGui.TableNextColumn();
         for (var pluginIndex = 0; pluginIndex < c.Members.Count; pluginIndex++)
         {
             var reordered = false;
@@ -283,7 +301,7 @@ internal sealed class MainWindow : Window, IDisposable
                 { member.DisableWithCollection = disableWithCollection; Plugin.Save(); }
                 if (ImGui.IsItemHovered()) ImGui.SetTooltip("Галочка: выключать вместе с коллекцией. Без галочки: включать с коллекцией, но оставлять включённым при её выключении.");
                 ImGui.TableNextColumn();
-                if (ImGui.SmallButton($"＋ Условия###focus-{collectionIndex}-{member.InternalName}"))
+                if (ImGui.SmallButton($"{(globalPartners.Count > 0 ? "+ Другие условия" : "+ Условия")}###focus-{collectionIndex}-{member.InternalName}"))
                 {
                     editingCollectionConditions = c; editingCollectionConditionPlugin = member.InternalName;
                     collectionConditionSearch = ""; collectionConditionEnable = false; collectionConditionPopupPending = true;
@@ -292,8 +310,8 @@ internal sealed class MainWindow : Window, IDisposable
                 {
                     if (ImGui.BeginTable($"member-effects-{collectionIndex}-{pluginIndex}", 2, ImGuiTableFlags.SizingFixedFit | ImGuiTableFlags.BordersInnerV))
                     {
-                        ImGui.TableSetupColumn("При включении", ImGuiTableColumnFlags.WidthFixed, 250);
-                        ImGui.TableSetupColumn("При выключении", ImGuiTableColumnFlags.WidthFixed, 250);
+                        ImGui.TableSetupColumn("При включении", ImGuiTableColumnFlags.WidthFixed, 185);
+                        ImGui.TableSetupColumn("При выключении", ImGuiTableColumnFlags.WidthFixed, 185);
                         ImGui.TableNextRow(); ImGui.TableNextColumn();
                         ImGui.TextDisabled("При включении:");
                         foreach (var target in mirror.EnableWhenEnabled) ImGui.TextColored(new Vector4(.60f, .94f, .77f, 1), $"Вкл. {PluginLabel(target)}");
@@ -315,6 +333,10 @@ internal sealed class MainWindow : Window, IDisposable
             }
             ImGui.EndChild(); ImGui.PopStyleColor();
             if (reordered) break;
+        }
+        ImGui.TableNextColumn();
+        DrawCollectionChatCommands(c, collectionIndex);
+        ImGui.EndTable();
         }
         ImGui.EndChild();
     }
@@ -338,6 +360,27 @@ internal sealed class MainWindow : Window, IDisposable
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Скопировать команду");
             ImGui.TextWrapped(command);
         }
+    }
+
+    private void DrawDeleteCollectionDialog()
+    {
+        if (deleteCollectionPopupPending) { ImGui.OpenPopup("Удалить коллекцию?"); deleteCollectionPopupPending = false; }
+        if (!ImGui.BeginPopupModal("Удалить коллекцию?", ImGuiWindowFlags.AlwaysAutoResize)) return;
+        var target = deletingCollection;
+        if (target is null) { ImGui.CloseCurrentPopup(); ImGui.EndPopup(); return; }
+        ImGui.TextWrapped($"Удалить коллекцию «{target.Name}» и её настройки? Установленные плагины останутся на месте.");
+        if (ImGui.Button("Удалить коллекцию"))
+        {
+            Plugin.Config.Collections.Remove(target);
+            if (ReferenceEquals(editingCollectionMembers, target)) editingCollectionMembers = null;
+            if (ReferenceEquals(editingCollectionConditions, target)) editingCollectionConditions = null;
+            deletingCollection = null;
+            Plugin.Save();
+            ImGui.CloseCurrentPopup();
+        }
+        ImGui.SameLine();
+        if (ImGui.Button("Отмена")) { deletingCollection = null; ImGui.CloseCurrentPopup(); }
+        ImGui.EndPopup();
     }
 
     private static bool DrawPencilButton(string id)
@@ -431,7 +474,7 @@ internal sealed class MainWindow : Window, IDisposable
             .Where(pair => collectionPickerSelected.Contains(pair.PluginA) || collection.Members.Any(x => x.InternalName.Equals(pair.PluginA, StringComparison.OrdinalIgnoreCase)))
             .Where(pair => collectionPickerSelected.Contains(pair.PluginB) || collection.Members.Any(x => x.InternalName.Equals(pair.PluginB, StringComparison.OrdinalIgnoreCase))).ToList();
         if (conflictingPairs.Count > 0)
-            ImGui.TextWrapped($"Глобальная связь: {string.Join("; ", conflictingPairs.Select(pair => $"{PluginLabel(pair.PluginA)} ⇄ {PluginLabel(pair.PluginB)}"))}. Добавить обоих для совместного включения? Удерживай Ctrl и нажми «Сохранить».");
+            ImGui.TextWrapped($"Глобальная связь: {string.Join("; ", conflictingPairs.Select(pair => $"{PluginLabel(pair.PluginA)} / {PluginLabel(pair.PluginB)}"))}. Добавить обоих для совместного включения? Удерживай Ctrl и нажми «Сохранить».");
         ImGui.BeginDisabled(collectionPickerSelected.Count == 0 || (conflictingPairs.Count > 0 && !ImGui.GetIO().KeyCtrl));
         if (ImGui.Button($"Сохранить ({collectionPickerSelected.Count})"))
         {
@@ -453,8 +496,13 @@ internal sealed class MainWindow : Window, IDisposable
         var collection = editingCollectionConditions;
         if (collection is null) { ImGui.CloseCurrentPopup(); ImGui.EndPopup(); return; }
         var selectedId = editingCollectionConditionPlugin;
+        var inheritedPartners = GlobalCounterparts(selectedId)
+            .Where(partner => !collection.Members.Any(member => member.InternalName.Equals(partner, StringComparison.OrdinalIgnoreCase)))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         ImGui.TextColored(new Vector4(.96f, .86f, .89f, 1), $"{collection.Name} · {PluginLabel(selectedId)}");
         ImGui.TextDisabled("Условия работают при переключении этого плагина в коллекции. При выключении действия обратные.");
+        if (inheritedPartners.Length > 0)
+            ImGui.TextWrapped($"Глобальная связь уже выключает: {string.Join(", ", inheritedPartners.Select(PluginLabel))}. Здесь добавляй только другие условия.");
         if (ImGui.Button($"{(!collectionConditionEnable ? "● " : "○ ")}И выключить###collection-condition-off")) collectionConditionEnable = false;
         ImGui.SameLine(); if (ImGui.Button($"{(collectionConditionEnable ? "● " : "○ ")}И включить###collection-condition-on")) collectionConditionEnable = true;
         var rule = collection.MirrorRules.FirstOrDefault(x => x.TriggerPlugin.Equals(selectedId, StringComparison.OrdinalIgnoreCase));
@@ -481,7 +529,8 @@ internal sealed class MainWindow : Window, IDisposable
                 foreach (var suggestion in suggestions)
                 {
                     var item = SwitchQueue.FindPlugin(suggestion.InternalName);
-                    if (item is null || item.InternalName.Equals(selectedId, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (item is null || item.InternalName.Equals(selectedId, StringComparison.OrdinalIgnoreCase)
+                        || inheritedPartners.Contains(item.InternalName, StringComparer.OrdinalIgnoreCase)) continue;
                     var already = selected?.Contains(item.InternalName, StringComparer.OrdinalIgnoreCase) == true;
                     ImGui.BeginDisabled(already);
                     if (ImGui.SmallButton($"+ {item.Name}###collection-condition-recommended-{item.InternalName}"))
@@ -497,6 +546,7 @@ internal sealed class MainWindow : Window, IDisposable
         var query = collectionConditionSearch.Trim();
         var matches = Plugin.Interface.InstalledPlugins
             .Where(item => !item.InternalName.Equals(selectedId, StringComparison.OrdinalIgnoreCase))
+            .Where(item => !inheritedPartners.Contains(item.InternalName, StringComparer.OrdinalIgnoreCase))
             .Where(item => query.Length == 0 || item.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
                            || item.InternalName.Contains(query, StringComparison.OrdinalIgnoreCase)
                            || PluginMetadata.InstalledFrom(item).Contains(query, StringComparison.OrdinalIgnoreCase))
@@ -872,49 +922,75 @@ internal sealed class MainWindow : Window, IDisposable
     {
         ImGui.TextColored(new Vector4(.93f, .66f, .70f, 1), "Глобальные связи");
         ImGui.TextDisabled("При включении одного плагина выключается его пара. Выключение не включает пару обратно.");
+        if (ImGui.Button("+ Добавить связь"))
+        {
+            globalPrimaryId = globalConflictId = globalPrimarySearch = globalConflictSearch = "";
+            globalPairPopupPending = true;
+        }
         foreach (var pair in Plugin.Config.GlobalPairs.ToList())
         {
-            ImGui.Text($"{PluginLabel(pair.PluginA)}  ⇄  {PluginLabel(pair.PluginB)}");
+            ImGui.Text($"{PluginLabel(pair.PluginA)}  /  {PluginLabel(pair.PluginB)}");
             ImGui.SameLine();
             if (DrawProtectedRemoveButton($"Удалить###global-pair-{pair.PluginA}-{pair.PluginB}"))
             { Plugin.Config.GlobalPairs.Remove(pair); Plugin.Save(); }
         }
-        DrawGlobalPairPicker("global-pair-a", "Первый плагин");
-        if (focusedPlugin.TryGetValue("global-pair-a", out var first)) ImGui.Text($"Первый: {PluginLabel(first)}");
-        DrawGlobalPairPicker("global-pair-b", "Второй плагин");
-        if (focusedPlugin.TryGetValue("global-pair-b", out var second)) ImGui.Text($"Второй: {PluginLabel(second)}");
-        var valid = !string.IsNullOrWhiteSpace(first) && !string.IsNullOrWhiteSpace(second)
-                    && !first.Equals(second, StringComparison.OrdinalIgnoreCase)
-                    && !Plugin.Config.GlobalPairs.Any(pair =>
-                        pair.PluginA.Equals(first, StringComparison.OrdinalIgnoreCase) && pair.PluginB.Equals(second, StringComparison.OrdinalIgnoreCase)
-                        || pair.PluginA.Equals(second, StringComparison.OrdinalIgnoreCase) && pair.PluginB.Equals(first, StringComparison.OrdinalIgnoreCase));
-        ImGui.BeginDisabled(!valid);
-        if (ImGui.Button("+ Добавить глобальную связь"))
-        {
-            Plugin.Config.GlobalPairs.Add(new PluginPair { PluginA = first!, PluginB = second! });
-            focusedPlugin.Remove("global-pair-a"); focusedPlugin.Remove("global-pair-b"); Plugin.Save();
-        }
-        ImGui.EndDisabled();
+        DrawGlobalPairDialog();
     }
 
-    private void DrawGlobalPairPicker(string scope, string title)
+    private void DrawGlobalPairDialog()
     {
-        ImGui.Text(title);
-        pickerSearches.TryGetValue(scope, out var query); query ??= "";
-        ImGui.SetNextItemWidth(400);
-        ImGui.InputTextWithHint($"##{scope}-search", "Поиск по названию, ID или репозиторию", ref query, 160);
-        pickerSearches[scope] = query;
-        ImGui.BeginChild($"{scope}-results", new Vector2(0, 130), true);
+        if (globalPairPopupPending) { ImGui.OpenPopup("Добавить глобальную связь"); globalPairPopupPending = false; }
+        ImGui.SetNextWindowSize(new Vector2(850, 500), ImGuiCond.Appearing);
+        if (!ImGui.BeginPopupModal("Добавить глобальную связь")) return;
+        ImGui.TextDisabled("Выбери основной плагин и его конфликтующую пару. Связь работает в обе стороны.");
+        if (ImGui.BeginTable("global-pair-columns", 2, ImGuiTableFlags.SizingStretchSame | ImGuiTableFlags.BordersInnerV))
+        {
+            ImGui.TableNextRow(); ImGui.TableNextColumn();
+            DrawGlobalPairColumn("Основной плагин", "primary", ref globalPrimarySearch, ref globalPrimaryId, globalConflictId);
+            ImGui.TableNextColumn();
+            DrawGlobalPairColumn("Конфликт", "conflict", ref globalConflictSearch, ref globalConflictId, globalPrimaryId);
+            ImGui.EndTable();
+        }
+        var valid = !string.IsNullOrWhiteSpace(globalPrimaryId) && !string.IsNullOrWhiteSpace(globalConflictId)
+                    && !globalPrimaryId.Equals(globalConflictId, StringComparison.OrdinalIgnoreCase)
+                    && !Plugin.Config.GlobalPairs.Any(pair =>
+                        pair.PluginA.Equals(globalPrimaryId, StringComparison.OrdinalIgnoreCase) && pair.PluginB.Equals(globalConflictId, StringComparison.OrdinalIgnoreCase)
+                        || pair.PluginA.Equals(globalConflictId, StringComparison.OrdinalIgnoreCase) && pair.PluginB.Equals(globalPrimaryId, StringComparison.OrdinalIgnoreCase));
+        if (!valid && globalPrimaryId.Length > 0 && globalConflictId.Length > 0)
+            ImGui.TextDisabled("Такая связь уже есть или выбран один и тот же плагин.");
+        ImGui.BeginDisabled(!valid);
+        if (ImGui.Button("Сохранить связь"))
+        {
+            Plugin.Config.GlobalPairs.Add(new PluginPair { PluginA = globalPrimaryId, PluginB = globalConflictId });
+            Plugin.Save();
+            ImGui.CloseCurrentPopup();
+        }
+        ImGui.EndDisabled();
+        ImGui.SameLine(); if (ImGui.Button("Отмена")) ImGui.CloseCurrentPopup();
+        ImGui.EndPopup();
+    }
+
+    private void DrawGlobalPairColumn(string title, string scope, ref string query, ref string selectedId, string otherId)
+    {
+        ImGui.TextColored(new Vector4(.93f, .66f, .70f, 1), title);
+        ImGui.SetNextItemWidth(-1);
+        ImGui.InputTextWithHint($"##global-{scope}-search", "Имя, ID или репозиторий", ref query, 160);
+        ImGui.Text(selectedId.Length == 0 ? "Не выбран" : $"Выбран: {PluginLabel(selectedId)}");
+        ImGui.BeginChild($"global-{scope}-results", new Vector2(0, 285), true);
+        var filter = query;
         foreach (var item in Plugin.Interface.InstalledPlugins
-                     .Where(x => query.Length == 0 || x.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
-                         || x.InternalName.Contains(query, StringComparison.OrdinalIgnoreCase)
-                         || PluginMetadata.InstalledFrom(x).Contains(query, StringComparison.OrdinalIgnoreCase))
-                     .OrderBy(x => x.Name).ThenBy(x => x.InternalName).Take(60))
+                     .Where(x => filter.Length == 0 || x.Name.Contains(filter, StringComparison.OrdinalIgnoreCase)
+                         || x.InternalName.Contains(filter, StringComparison.OrdinalIgnoreCase)
+                         || PluginMetadata.InstalledFrom(x).Contains(filter, StringComparison.OrdinalIgnoreCase))
+                     .OrderBy(x => x.Name).ThenBy(x => x.InternalName).Take(80))
         {
             DrawPluginIcon(item);
-            ImGui.SameLine();
-            var selected = focusedPlugin.TryGetValue(scope, out var id) && id.Equals(item.InternalName, StringComparison.OrdinalIgnoreCase);
-            if (ImGui.Selectable($"{item.Name} [{item.InternalName}]###{scope}-{item.InternalName}", selected)) focusedPlugin[scope] = item.InternalName;
+            var selected = selectedId.Equals(item.InternalName, StringComparison.OrdinalIgnoreCase);
+            ImGui.BeginDisabled(item.InternalName.Equals(otherId, StringComparison.OrdinalIgnoreCase));
+            if (ImGui.Selectable($"{item.Name} [{item.InternalName}]###global-{scope}-{item.InternalName}", selected)) selectedId = item.InternalName;
+            ImGui.EndDisabled();
+            ImGui.TextDisabled(PluginMetadata.InstalledFrom(item));
+            ImGui.Separator();
         }
         ImGui.EndChild();
     }
@@ -1100,7 +1176,9 @@ internal sealed class MainWindow : Window, IDisposable
             else if (Plugin.Config.Collections.Any(x => x.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) collectionNameError = "Коллекция с таким названием уже есть.";
             else
             {
-                Plugin.Config.Collections.Add(new PluginCollection { Name = name, Description = newCollectionDescription.Trim() }); Plugin.Save();
+                Plugin.Config.Collections.Insert(0, new PluginCollection { Name = name, Description = newCollectionDescription.Trim() });
+                scrollCollectionsToTop = true;
+                Plugin.Save();
                 newCollectionName = newCollectionDescription = collectionNameError = ""; ImGui.CloseCurrentPopup();
             }
         }

@@ -53,12 +53,14 @@ public sealed class Plugin : IDalamudPlugin
         var changed = false;
         foreach (var collection in Config.Collections)
         {
-            if (collection.Members.Count > 0 || collection.PluginNames.Count == 0) continue;
+            if (collection.PluginNames.Count == 0) continue;
             foreach (var oldName in collection.PluginNames)
             {
                 var match = Interface.InstalledPlugins.FirstOrDefault(p => p.InternalName.Equals(oldName, StringComparison.OrdinalIgnoreCase))
                     ?? Interface.InstalledPlugins.FirstOrDefault(p => p.Name.Equals(oldName, StringComparison.OrdinalIgnoreCase));
-                collection.Members.Add(new CollectionPlugin { InternalName = match?.InternalName ?? oldName });
+                var id = match?.InternalName ?? oldName;
+                if (!collection.Members.Any(member => member.InternalName.Equals(id, StringComparison.OrdinalIgnoreCase)))
+                    collection.Members.Add(new CollectionPlugin { InternalName = id });
             }
             collection.PluginNames.Clear();
             changed = true;

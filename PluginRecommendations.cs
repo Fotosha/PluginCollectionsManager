@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace PluginCollectionsManager;
 
-internal sealed record PluginRecommendation(string InternalName, string Reason, string Source);
+internal sealed record PluginRecommendation(string InternalName, string Reason);
 
 /// <summary>Curated suggestions only. Never changes plugin states or rules by itself.</summary>
 internal static class PluginRecommendations
@@ -12,9 +12,9 @@ internal static class PluginRecommendations
     {
         ["GatherBuddyReborn"] =
         [
-            new("vnavmesh", "Автоматическое перемещение при сборе", "GatherBuddyReborn README"),
-            new("Lifestream", "Функция возврата домой", "GatherBuddyReborn AutoGather.cs"),
-            new("AutoRetainer", "Режим взаимодействия с ретейнерами", "GatherBuddyReborn AutoGather.cs"),
+            new("vnavmesh", "Автоматическое перемещение при сборе"),
+            new("Lifestream", "Функция возврата домой"),
+            new("AutoRetainer", "Режим взаимодействия с ретейнерами"),
         ],
     };
 

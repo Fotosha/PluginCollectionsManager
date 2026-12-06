@@ -47,11 +47,6 @@ internal sealed class MainWindow : Window, IDisposable
     private string editingFavoritePlugin = "";
     private string favoriteConditionSearch = "";
     private bool favoriteConditionEnable = true;
-    private readonly Dictionary<string, string> focusedPlugin = [];
-    private readonly Dictionary<string, string> linkSearch = [];
-    private readonly Dictionary<string, bool> linkEnableMode = [];
-    private readonly Dictionary<string, MirrorDraft> mirrorDrafts = [];
-    private readonly Dictionary<string, string> pickerSearches = [];
     private bool enabledFirst = true;
     private readonly Dictionary<string, DateTime> recentlyDisabled = [];
     private readonly Dictionary<string, bool> lastLoaded = [];
@@ -826,13 +821,15 @@ internal sealed class MainWindow : Window, IDisposable
         if (DrawSwitch("show-repositories", showRepositories)) { Plugin.Config.ShowRepositories = !showRepositories; Plugin.Save(); }
         ImGui.SameLine(); ImGui.TextDisabled("Отображать репо");
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("Скрывает адреса и кнопки копирования. Поиск по репозиторию остаётся доступен.");
-        foreach (var state in Plugin.Interface.InstalledPlugins)
+        var installedPlugins = Plugin.Interface.InstalledPlugins;
+        var now = DateTime.UtcNow;
+        foreach (var state in installedPlugins)
         {
-            if (lastLoaded.TryGetValue(state.InternalName, out var wasLoaded) && wasLoaded && !state.IsLoaded) recentlyDisabled[state.InternalName] = DateTime.UtcNow;
+            if (lastLoaded.TryGetValue(state.InternalName, out var wasLoaded) && wasLoaded && !state.IsLoaded) recentlyDisabled[state.InternalName] = now;
             if (state.IsLoaded) recentlyDisabled.Remove(state.InternalName);
             lastLoaded[state.InternalName] = state.IsLoaded;
         }
-        foreach (var p in Plugin.Interface.InstalledPlugins.Where(x => x.Name.Contains(pluginSearch, StringComparison.OrdinalIgnoreCase) || x.InternalName.Contains(pluginSearch, StringComparison.OrdinalIgnoreCase) || PluginMetadata.InstalledFrom(x).Contains(pluginSearch, StringComparison.OrdinalIgnoreCase)).OrderBy(x => enabledFirst && !x.IsLoaded && !(recentlyDisabled.TryGetValue(x.InternalName, out var at) && (DateTime.UtcNow - at).TotalSeconds < 4)).ThenBy(x => x.Name).ThenBy(x => x.InternalName))
+        foreach (var p in installedPlugins.Where(x => x.Name.Contains(pluginSearch, StringComparison.OrdinalIgnoreCase) || x.InternalName.Contains(pluginSearch, StringComparison.OrdinalIgnoreCase) || PluginMetadata.InstalledFrom(x).Contains(pluginSearch, StringComparison.OrdinalIgnoreCase)).OrderBy(x => enabledFirst && !x.IsLoaded && !(recentlyDisabled.TryGetValue(x.InternalName, out var at) && (now - at).TotalSeconds < 4)).ThenBy(x => x.Name).ThenBy(x => x.InternalName))
         {
             var on = p.IsLoaded;
             var source = PluginMetadata.InstalledFrom(p);
@@ -1006,70 +1003,6 @@ internal sealed class MainWindow : Window, IDisposable
             ImGui.SetTooltip(!target.IsLoaded ? "Сначала включи плагин" : target.HasMainUi ? "Открыть главное окно" : "Открыть окно настроек");
     }
 
-    private void DrawSearchableFocus(string scope, IEnumerable<string> ids)
-    {
-        linkSearch.TryGetValue(scope, out var search); search ??= "";
-        ImGui.SetNextItemWidth(400); ImGui.InputTextWithHint($"##focus-search-{scope}", "Поиск по названию, ID или репозиторию", ref search, 160);
-        linkSearch[scope] = search;
-        if (search.Length < 2) return;
-        foreach (var id in ids.Where(x => SwitchQueue.FindPlugin(x) is { } p && (p.Name.Contains(search, StringComparison.OrdinalIgnoreCase) || p.InternalName.Contains(search, StringComparison.OrdinalIgnoreCase) || PluginMetadata.InstalledFrom(p).Contains(search, StringComparison.OrdinalIgnoreCase))).Distinct(StringComparer.OrdinalIgnoreCase).Take(12))
-            if (ImGui.Selectable($"{PluginLabel(id)} [{id}]  {PluginMetadata.InstalledFrom(SwitchQueue.FindPlugin(id)!)}###focus-pick-{scope}-{id}")) { focusedPlugin[scope] = id; linkSearch[scope] = ""; }
-    }
-
-    private void DrawFocusedLinks(string scope, string selected, List<MirrorRule> rules, IEnumerable<string>? excludedTargets = null)
-    {
-        ImGui.Separator();
-        ImGui.TextColored(new Vector4(.93f, .66f, .70f, 1), $"Связи: {PluginLabel(selected)} [{selected}]");
-        var rule = rules.FirstOrDefault(x => x.TriggerPlugin.Equals(selected, StringComparison.OrdinalIgnoreCase));
-        if (rule is not null)
-        {
-            DrawLinkGroup("При включении — выключить", rule.DisableWhenEnabled, rule, rules, scope, selected);
-            DrawLinkGroup("При включении — включить", rule.EnableWhenEnabled, rule, rules, scope, selected);
-        }
-        else ImGui.TextDisabled("Связей пока нет.");
-        ImGui.TextDisabled("При выключении действия выполняются наоборот.");
-        var include = !linkEnableMode.TryGetValue(scope, out var savedMode) || savedMode;
-        ImGui.Text("Добавить условие:"); ImGui.SameLine();
-        if (ImGui.SmallButton($"{(include ? "● " : "○ ")}И включить###link-mode-on-{scope}")) { include = true; linkEnableMode[scope] = true; }
-        ImGui.SameLine();
-        if (ImGui.SmallButton($"{(!include ? "● " : "○ ")}И выключить###link-mode-off-{scope}")) { include = false; linkEnableMode[scope] = false; }
-        if (include)
-        {
-            var suggestions = PluginRecommendations.For(selected);
-            if (suggestions.Count > 0)
-            {
-                ImGui.TextColored(new Vector4(.93f, .66f, .70f, 1), "Рекомендуемое");
-                foreach (var suggestion in suggestions)
-                {
-                    var recommended = SwitchQueue.FindPlugin(suggestion.InternalName);
-                    var excluded = excludedTargets?.Contains(suggestion.InternalName, StringComparer.OrdinalIgnoreCase) == true;
-                    var alreadyAdded = rule?.EnableWhenEnabled.Contains(suggestion.InternalName, StringComparer.OrdinalIgnoreCase) == true;
-                    ImGui.BeginDisabled(recommended is null || excluded || alreadyAdded);
-                    if (ImGui.SmallButton($"+ {recommended?.Name ?? suggestion.InternalName}###recommended-{scope}-{selected}-{suggestion.InternalName}"))
-                    { AddLink(rules, selected, suggestion.InternalName, true); rule = rules.FirstOrDefault(x => x.TriggerPlugin.Equals(selected, StringComparison.OrdinalIgnoreCase)); }
-                    ImGui.EndDisabled();
-                    ImGui.SameLine(); ImGui.TextDisabled($"рекомендуемое · {suggestion.Reason}{(recommended is null ? " · не установлен" : alreadyAdded ? " · добавлено" : "")}");
-                    if (ImGui.IsItemHovered()) ImGui.SetTooltip($"Источник: {suggestion.Source}");
-                }
-            }
-        }
-        DrawSearchableFocus($"target-{scope}", Plugin.Interface.InstalledPlugins.Select(x => x.InternalName).Where(x => !x.Equals(selected, StringComparison.OrdinalIgnoreCase) && (excludedTargets is null || !excludedTargets.Contains(x, StringComparer.OrdinalIgnoreCase))));
-        if (!focusedPlugin.TryGetValue($"target-{scope}", out var target) || string.IsNullOrEmpty(target)) return;
-        ImGui.Text($"Выбрано: {PluginLabel(target)}"); ImGui.SameLine();
-        if (ImGui.Button($"Добавить в «И {(include ? "включить" : "выключить")}»###link-add-{scope}"))
-        { AddLink(rules, selected, target, include); focusedPlugin.Remove($"target-{scope}"); }
-    }
-
-    private static void DrawLinkGroup(string title, List<string> ids, MirrorRule rule, List<MirrorRule> rules, string scope, string selected)
-    {
-        ImGui.Text(title);
-        foreach (var id in ids.ToList())
-        {
-            ImGui.SameLine(); if (DrawProtectedRemoveButton($"{PluginLabel(id)}  ×###link-remove-{scope}-{selected}-{id}"))
-            { ids.Remove(id); if (rule.DisableWhenEnabled.Count + rule.EnableWhenEnabled.Count == 0) rules.Remove(rule); Plugin.Save(); }
-        }
-    }
-
     private static void AddLink(List<MirrorRule> rules, string selected, string target, bool enable)
     {
         var rule = rules.FirstOrDefault(x => x.TriggerPlugin.Equals(selected, StringComparison.OrdinalIgnoreCase));
@@ -1111,57 +1044,7 @@ internal sealed class MainWindow : Window, IDisposable
         if (inline) ImGui.SameLine();
     }
 
-    private void DrawMirrorRules(List<MirrorRule> rules, string id)
-    {
-        if (!mirrorDrafts.TryGetValue(id, out var draft)) mirrorDrafts[id] = draft = new MirrorDraft();
-        ImGui.TextDisabled("При включении A: выключить первый список, включить второй. При выключении A — наоборот.");
-        for (var i = 0; i < rules.Count; i++)
-        {
-            var rule = rules[i];
-            ImGui.TextWrapped($"{PluginLabel(rule.TriggerPlugin)} → выключить: {string.Join(", ", rule.DisableWhenEnabled.Select(PluginLabel))}; включить: {string.Join(", ", rule.EnableWhenEnabled.Select(PluginLabel))}");
-            ImGui.SameLine(); if (DrawProtectedRemoveButton($"Удалить###mirror-{id}-{i}")) { rules.RemoveAt(i); Plugin.Save(); break; }
-        }
-        DrawPluginPicker($"A##mirror-{id}", ref draft.Trigger);
-        DrawPluginPicker($"Выключить при включении A##mirror-{id}", ref draft.TargetOff);
-        ImGui.SameLine();
-        if (ImGui.SmallButton($"+ в выключаемые###mirror-off-{id}") && ValidMirrorTarget(draft, draft.TargetOff)) { draft.Off.Add(draft.TargetOff); draft.TargetOff = ""; }
-        ImGui.TextDisabled($"Выключить: {string.Join(", ", draft.Off.Select(PluginLabel))}");
-        DrawPluginPicker($"Включить при включении A##mirror-{id}", ref draft.TargetOn);
-        ImGui.SameLine();
-        if (ImGui.SmallButton($"+ во включаемые###mirror-on-{id}") && ValidMirrorTarget(draft, draft.TargetOn)) { draft.On.Add(draft.TargetOn); draft.TargetOn = ""; }
-        ImGui.TextDisabled($"Включить: {string.Join(", ", draft.On.Select(PluginLabel))}");
-        if (ImGui.Button($"Сохранить зеркальное правило###mirror-save-{id}") && !string.IsNullOrEmpty(draft.Trigger) && draft.Off.Count + draft.On.Count > 0)
-        {
-            rules.Add(new MirrorRule { TriggerPlugin = draft.Trigger, DisableWhenEnabled = [.. draft.Off], EnableWhenEnabled = [.. draft.On] });
-            draft.Clear(); Plugin.Save();
-        }
-        ImGui.SameLine(); if (ImGui.SmallButton($"Очистить выбор###mirror-clear-{id}")) draft.Clear();
-    }
-
-    private static bool ValidMirrorTarget(MirrorDraft draft, string target) => !string.IsNullOrEmpty(target) && !target.Equals(draft.Trigger, StringComparison.OrdinalIgnoreCase) && !draft.Off.Contains(target, StringComparer.OrdinalIgnoreCase) && !draft.On.Contains(target, StringComparer.OrdinalIgnoreCase);
     private static string PluginLabel(string id) => SwitchQueue.FindPlugin(id)?.Name ?? id;
-
-    private sealed class MirrorDraft
-    {
-        public string Trigger = "", TargetOff = "", TargetOn = "";
-        public readonly List<string> Off = [], On = [];
-        public void Clear() { Trigger = TargetOff = TargetOn = ""; Off.Clear(); On.Clear(); }
-    }
-
-    private void DrawPluginPicker(string label, ref string selected)
-    {
-        ImGui.SetNextItemWidth(240);
-        var current = SwitchQueue.FindPlugin(selected);
-        if (!ImGui.BeginCombo(label, current is null ? "Выбрать плагин" : $"{current.Name} [{current.InternalName}]")) return;
-        pickerSearches.TryGetValue(label, out var query);
-        query ??= "";
-        ImGui.SetNextItemWidth(310);
-        ImGui.InputTextWithHint($"##picker-search-{label}", "Поиск: имя, ID, репозиторий", ref query, 160);
-        pickerSearches[label] = query;
-        foreach (var item in Plugin.Interface.InstalledPlugins.Where(x => x.Name.Contains(query, StringComparison.OrdinalIgnoreCase) || x.InternalName.Contains(query, StringComparison.OrdinalIgnoreCase) || PluginMetadata.InstalledFrom(x).Contains(query, StringComparison.OrdinalIgnoreCase)).OrderBy(x => x.Name).ThenBy(x => x.InternalName).Take(30))
-            if (ImGui.Selectable($"{item.Name} [{item.InternalName}]  {PluginMetadata.InstalledFrom(item)}###pick-{label}-{item.InternalName}", selected.Equals(item.InternalName, StringComparison.OrdinalIgnoreCase))) { selected = item.InternalName; pickerSearches[label] = ""; }
-        ImGui.EndCombo();
-    }
 
     private void DrawCreateCollectionDialog()
     {

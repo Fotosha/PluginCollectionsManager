@@ -34,8 +34,6 @@ internal sealed unsafe class SwitchQueue
     public string Status { get; private set; } = "Готов.";
     public string? LastError { get; private set; }
     public bool IsBusy => current is not null || operations.Count > 0;
-    public IReadOnlyList<string> Preview { get; private set; } = [];
-    public IReadOnlyList<string> Conflicts { get; private set; } = [];
 
     public bool IsCollectionFullyEnabled(PluginCollection collection) => collection.Members.Count > 0 && collection.Members.All(x => IsEnabled(x.InternalName));
 
@@ -45,12 +43,13 @@ internal sealed unsafe class SwitchQueue
         Cancel(false);
         var desired = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         var conflicts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var memberIds = collection.Members.Select(x => x.InternalName).ToHashSet(StringComparer.OrdinalIgnoreCase);
         planning = (desired, conflicts);
         // Rules are expanded before their trigger. This makes a conflict stop before the requested plugin starts.
         foreach (var member in collection.Members.Where(x => enable || x.DisableWithCollection))
         {
             var name = member.InternalName;
-            if (enable && !bypassRules) EnqueueGlobalConflicts(name, collection.Members.Select(x => x.InternalName));
+            if (enable && !bypassRules) EnqueueGlobalConflicts(name, memberIds);
             if (!bypassRules)
             {
                 EnqueueMirrorEffects(collection.MirrorRules, name, enable, $"правило «{collection.Name}»");
@@ -58,15 +57,13 @@ internal sealed unsafe class SwitchQueue
             Enqueue(name, enable, $"коллекция «{collection.Name}»");
         }
         planning = null;
-        Preview = operations.Where(x => FindPlugin(x.Name)?.IsLoaded != x.Enabled)
-            .Select(x => $"{(x.Enabled ? "Включить" : "Выключить")} {FindPlugin(x.Name)?.Name ?? x.Name} [{x.Name}] — {x.Source}").ToArray();
-        Conflicts = conflicts.OrderBy(x => x).ToArray();
         PrepareOperation($"Коллекция «{collection.Name}»");
         if (conflicts.Count > 0)
         {
-            operations.Clear();
             Status = $"Конфликт в коллекции «{collection.Name}»: {string.Join(", ", conflicts)}. Очередь не запущена.";
             SetError(Status);
+            Plugin.Chat.PrintError("[Коллекции] " + Status);
+            operations.Clear();
             return;
         }
         PutDisablesFirst();
@@ -79,7 +76,7 @@ internal sealed unsafe class SwitchQueue
     {
         if (RejectWhileBusy()) return;
         Cancel(false);
-        EnqueueGlobalConflicts(selected, link.PluginIds);
+        EnqueueGlobalConflicts(selected, link.PluginIds.ToHashSet(StringComparer.OrdinalIgnoreCase));
         foreach (var id in link.PluginIds.Where(x => !NamesEqual(x, selected)))
         {
             if (IsEnabled(id)) EnqueueMirrorEffects(link.Rules, id, false, $"условие связи «{link.Name}»");
@@ -125,7 +122,7 @@ internal sealed unsafe class SwitchQueue
     {
         if (RejectWhileBusy()) return;
         Cancel(false);
-        if (enable) EnqueueGlobalConflicts(pluginName, collection.Members.Select(x => x.InternalName));
+        if (enable) EnqueueGlobalConflicts(pluginName, collection.Members.Select(x => x.InternalName).ToHashSet(StringComparer.OrdinalIgnoreCase));
         EnqueueMirrorEffects(collection.MirrorRules, pluginName, enable, $"правило «{collection.Name}»");
         Enqueue(pluginName, enable, $"коллекция «{collection.Name}»");
         PrepareOperation($"Плагин «{pluginName}» в «{collection.Name}»");
@@ -178,7 +175,9 @@ internal sealed unsafe class SwitchQueue
         ReportIsError = true;
         HasCompletedReport = true;
         ReportTitle = "Ошибка переключения";
-        ReportDetails = $"{operationLabel}: {reason}\nВыполнено: {string.Join(", ", completedActions.DefaultIfEmpty("нет"))}.\nНе выполнено: {string.Join(", ", operations.Select(x => x.Name).Prepend(current?.Name ?? "").Where(x => x.Length > 0).DefaultIfEmpty("нет"))}.";
+        var pending = operations.Select(x => $"{x.Name} ({x.Source})");
+        if (current is not null) pending = pending.Prepend($"{current.Name} ({current.Source})");
+        ReportDetails = $"{operationLabel}: {reason}\nВыполнено: {string.Join(", ", completedActions.DefaultIfEmpty("нет"))}.\nНе выполнено: {string.Join(", ", pending.DefaultIfEmpty("нет"))}.";
     }
 
     private void FinishIfComplete()
@@ -220,13 +219,13 @@ internal sealed unsafe class SwitchQueue
         }
     }
 
-    private void EnqueueGlobalConflicts(string trigger, IEnumerable<string>? explicitMembers = null)
+    private void EnqueueGlobalConflicts(string trigger, IReadOnlySet<string>? explicitMembers = null)
     {
         foreach (var pair in Plugin.Config.GlobalPairs)
         {
             var other = NamesEqual(pair.PluginA, trigger) ? pair.PluginB
                 : NamesEqual(pair.PluginB, trigger) ? pair.PluginA : null;
-            if (other is null || explicitMembers?.Any(id => NamesEqual(id, other)) == true) continue;
+            if (other is null || explicitMembers?.Contains(other) == true) continue;
             Enqueue(other, false, "глобальная связь");
         }
     }
@@ -261,7 +260,7 @@ internal sealed unsafe class SwitchQueue
         {
             if (completedClock.ElapsedMilliseconds < Plugin.Config.SettleDelayMilliseconds) return;
             Status = $"✓ {current.Name}: {(current.Enabled ? "включён" : "выключен")}.";
-            completedActions.Add($"{current.Name} ({(current.Enabled ? "вкл" : "выкл")})");
+            completedActions.Add($"{current.Name} ({(current.Enabled ? "вкл" : "выкл")}, {current.Source})");
             current = null;
             return;
         }
@@ -295,7 +294,12 @@ internal sealed unsafe class SwitchQueue
     }
 
     public static bool IsEnabled(string name) => FindPlugin(name)?.IsLoaded == true;
-    internal static IExposedPlugin? FindPlugin(string name) => Plugin.Interface.InstalledPlugins.FirstOrDefault(p => NamesEqual(p.InternalName, name) || NamesEqual(p.Name, name));
+    internal static IExposedPlugin? FindPlugin(string name)
+    {
+        var installed = Plugin.Interface.InstalledPlugins;
+        return installed.FirstOrDefault(p => NamesEqual(p.InternalName, name))
+               ?? installed.FirstOrDefault(p => NamesEqual(p.Name, name));
+    }
     private static bool NamesEqual(string? a, string? b) => string.Equals(a?.Trim(), b?.Trim(), StringComparison.OrdinalIgnoreCase);
 
     private static void SendGameCommand(string command)
@@ -303,8 +307,8 @@ internal sealed unsafe class SwitchQueue
         var module = UIModule.Instance();
         if (module == null) return;
         var text = Utf8String.FromString(command);
-        module->ProcessChatBoxEntry(text);
-        text->Dtor(true);
+        try { module->ProcessChatBoxEntry(text); }
+        finally { text->Dtor(true); }
     }
 
     private sealed record SwitchOperation(string Name, bool Enabled, string Source);
